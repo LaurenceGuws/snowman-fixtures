@@ -1,0 +1,30 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const libraries = [_][]const u8{ "SDL3", "X11", "Xi", "Xrandr", "Xfixes", "Xcursor" };
+    const abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/x11/abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (libraries) |library| abi.linkSystemLibrary(library, .{});
+    const module = b.createModule(.{
+        .root_source_file = b.path("src/x11/actor.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    module.addImport("x11_abi", abi.createModule());
+    for (libraries) |library| module.linkSystemLibrary(library, .{});
+    const actor = b.addExecutable(.{ .name = "snow-x11-actor", .root_module = module });
+    b.installArtifact(actor);
+
+    // Qt's platform interface is C++; only the explicit native XCB oracle
+    // needs the system toolkit and C++ compiler.
+    const qt = b.addSystemCommand(&.{ "bash", "-c", "set -e; c++ -std=c++17 -fPIC -pie $(pkg-config --cflags Qt6Gui xcb) \"$1\" -o \"$2\" $(pkg-config --libs Qt6Gui xcb)", "compile-qt-dpi" });
+    qt.addFileArg(b.path("src/x11/dpi-qt.cpp"));
+    const install_qt = b.addInstallFileWithDir(qt.addOutputFileArg("snow-x11-dpi-qt"), .bin, "snow-x11-dpi-qt");
+    b.step("qt", "Build the independent Qt/XCB DPI witness").dependOn(&install_qt.step);
+}
