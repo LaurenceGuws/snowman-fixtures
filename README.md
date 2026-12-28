@@ -26,3 +26,18 @@ automatically during a Snowman build.
 
 Source derived from MIT-licensed Snowman commit
 `fbd5997818b963cc1e445132d6a9cfd4a7cbdc0e`; original attribution retained.
+
+
+## IME
+
+```sh
+zig build -Doptimize=safe ime
+```
+
+The optional IME build produces `zig-out/bin/snowman-ime-provider` and
+`zig-out/bin/snowman-ime-editor`. The provider uses the genuine system
+libwayland client API and xkbcommon; the editor uses actual GTK4. Both are
+independent applications receiving synthetic fixture inputs, not Snowman
+product dependencies. The matching public protocol XML is copied verbatim
+with its original license notices. Snowman retains the assertions and
+private scenario launcher and supplies the two exact executable paths.

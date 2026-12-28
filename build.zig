@@ -27,4 +27,47 @@ pub fn build(b: *std.Build) void {
     qt.addFileArg(b.path("src/x11/dpi-qt.cpp"));
     const install_qt = b.addInstallFileWithDir(qt.addOutputFileArg("snow-x11-dpi-qt"), .bin, "snow-x11-dpi-qt");
     b.step("qt", "Build the independent Qt/XCB DPI witness").dependOn(&install_qt.step);
+
+    const ime = b.step("ime", "Build independent GTK editor and libwayland IME provider");
+    const provider_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/ime/provider-abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const provider = b.createModule(.{
+        .root_source_file = b.path("src/ime/provider.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    for ([_][]const u8{ "wayland-client", "xkbcommon" }) |library| provider_abi.linkSystemLibrary(library, .{});
+    for ([_][]const u8{ "input-method-unstable-v2", "virtual-keyboard-unstable-v1" }) |protocol| {
+        const xml = b.path(b.fmt("src/ime/protocols/{s}.xml", .{protocol}));
+        const header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+        header.addFileArg(xml);
+        const declarations = header.addOutputFileArg(b.fmt("{s}-client.h", .{protocol}));
+        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+        code.addFileArg(xml);
+        provider_abi.addIncludePath(declarations.dirname());
+        provider.addIncludePath(declarations.dirname());
+        provider.addCSourceFile(.{ .file = code.addOutputFileArg(b.fmt("{s}-client.c", .{protocol})), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    }
+    provider.addImport("provider_abi", provider_abi.createModule());
+    const provider_exe = b.addExecutable(.{ .name = "snowman-ime-provider", .root_module = provider, .use_llvm = true });
+    ime.dependOn(&b.addInstallArtifact(provider_exe, .{}).step);
+
+    const gtk_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/ime/editor-abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    gtk_abi.linkSystemLibrary("gtk4", .{});
+    const editor = b.createModule(.{
+        .root_source_file = b.path("src/ime/editor.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    editor.addImport("gtk_abi", gtk_abi.createModule());
+    const editor_exe = b.addExecutable(.{ .name = "snowman-ime-editor", .root_module = editor });
+    ime.dependOn(&b.addInstallArtifact(editor_exe, .{}).step);
 }

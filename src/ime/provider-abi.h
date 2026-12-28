@@ -1,0 +1,12 @@
+#define _GNU_SOURCE
+#include <wayland-client.h>
+#include "input-method-unstable-v2-client.h"
+#include "virtual-keyboard-unstable-v1-client.h"
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include <xkbcommon/xkbcommon.h>
