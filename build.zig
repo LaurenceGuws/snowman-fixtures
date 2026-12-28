@@ -70,4 +70,52 @@ pub fn build(b: *std.Build) void {
     editor.addImport("gtk_abi", gtk_abi.createModule());
     const editor_exe = b.addExecutable(.{ .name = "snowman-ime-editor", .root_module = editor });
     ime.dependOn(&b.addInstallArtifact(editor_exe, .{}).step);
+
+    const vulkan = b.step("vulkan", "Build the independent Vulkan WSI and image producer actors");
+    const image_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/vulkan/image-abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    image_abi.linkSystemLibrary("vulkan", .{});
+    const image = b.createModule(.{
+        .root_source_file = b.path("src/vulkan/image.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    image.addImport("vulkan_abi", image_abi.createModule());
+    image.linkSystemLibrary("vulkan", .{});
+    const image_exe = b.addExecutable(.{ .name = "snow-wire-vulkan-image", .root_module = image, .use_llvm = true });
+    vulkan.dependOn(&b.addInstallArtifact(image_exe, .{}).step);
+
+    const wsi_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/vulkan/wsi-abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const wsi = b.createModule(.{
+        .root_source_file = b.path("src/vulkan/wsi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    for ([_][]const u8{ "wayland-client", "vulkan" }) |library| {
+        wsi_abi.linkSystemLibrary(library, .{});
+        wsi.linkSystemLibrary(library, .{});
+    }
+    for ([_][]const u8{ "xdg-shell", "wlr-layer-shell-unstable-v1", "presentation-time" }, [_][]const u8{ "xdg-shell", "layer-shell", "presentation-time-client" }) |protocol, stem| {
+        const xml = b.path(b.fmt("src/vulkan/protocols/{s}.xml", .{protocol}));
+        const header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+        header.addFileArg(xml);
+        const declarations = header.addOutputFileArg(b.fmt("{s}.h", .{stem}));
+        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+        code.addFileArg(xml);
+        wsi_abi.addIncludePath(declarations.dirname());
+        wsi.addIncludePath(declarations.dirname());
+        wsi.addCSourceFile(.{ .file = code.addOutputFileArg(b.fmt("{s}.c", .{stem})), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    }
+    wsi.addImport("wsi_abi", wsi_abi.createModule());
+    const wsi_exe = b.addExecutable(.{ .name = "snowman-desktop-wsi", .root_module = wsi, .use_llvm = true });
+    vulkan.dependOn(&b.addInstallArtifact(wsi_exe, .{}).step);
 }

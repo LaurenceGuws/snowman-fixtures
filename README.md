@@ -41,3 +41,18 @@ independent applications receiving synthetic fixture inputs, not Snowman
 product dependencies. The matching public protocol XML is copied verbatim
 with its original license notices. Snowman retains the assertions and
 private scenario launcher and supplies the two exact executable paths.
+
+## Vulkan
+
+```sh
+zig build -Doptimize=safe vulkan
+```
+
+The optional Vulkan build produces `zig-out/bin/snowman-desktop-wsi` (a real
+libwayland-client/Vulkan window-system integration application) and
+`zig-out/bin/snow-wire-vulkan-image` (an independent Vulkan DMA-BUF producer).
+The compositor's scenario assertions remain in Snowman. The private image
+IPC records are reproduced at both endpoint boundaries, with identical fixed
+record sizes and the original synthetic pixel palette; Snowman checks actual
+independent produced images and descriptors. The original licensed protocol
+XML is copied unchanged. No product includes or dependencies are used.
