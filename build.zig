@@ -118,4 +118,38 @@ pub fn build(b: *std.Build) void {
     wsi.addImport("wsi_abi", wsi_abi.createModule());
     const wsi_exe = b.addExecutable(.{ .name = "snowman-desktop-wsi", .root_module = wsi, .use_llvm = true });
     vulkan.dependOn(&b.addInstallArtifact(wsi_exe, .{}).step);
+
+    const lock = b.step("lock", "Build the independent libwayland lock admission actor");
+    const lock_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/lock/admission-abi.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    lock_abi.linkSystemLibrary("wayland-client", .{});
+    const admission = b.createModule(.{
+        .root_source_file = b.path("src/lock/admission.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const lock_xml = b.path("src/lock/protocols/ext-session-lock-v1.xml");
+    const lock_header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
+    lock_header.addFileArg(lock_xml);
+    const lock_declarations = lock_header.addOutputFileArg("ext-session-lock-v1-client.h");
+    const lock_code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
+    lock_code.addFileArg(lock_xml);
+    lock_abi.addIncludePath(lock_declarations.dirname());
+    admission.addIncludePath(lock_declarations.dirname());
+    admission.addCSourceFile(.{
+        .file = lock_code.addOutputFileArg("ext-session-lock-v1-client.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" },
+    });
+    admission.addImport("lock_admission_abi", lock_abi.createModule());
+    admission.linkSystemLibrary("wayland-client", .{});
+    const lock_exe = b.addExecutable(.{
+        .name = "snowman-locker-probe",
+        .root_module = admission,
+        .use_llvm = true,
+    });
+    lock.dependOn(&b.addInstallArtifact(lock_exe, .{}).step);
 }

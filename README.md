@@ -56,3 +56,17 @@ IPC records are reproduced at both endpoint boundaries, with identical fixed
 record sizes and the original synthetic pixel palette; Snowman checks actual
 independent produced images and descriptors. The original licensed protocol
 XML is copied unchanged. No product includes or dependencies are used.
+
+## Lock admission
+
+```sh
+zig build -Doptimize=safe -Dcpu=baseline lock
+```
+
+The optional `lock` build produces `zig-out/bin/snowman-locker-probe`, the
+independent libwayland client used by Snowman's private lock-provider admission
+and X11 isolation witnesses. The exact actor and licensed protocol XML are
+copied from Snowman revision `0a574a9f43e470f4d9adcdebe628bfc61f852b9b`.
+No authentication credentials, real PAM, live displays, or product-side policy
+are involved. Snowman owns the assertions, isolated socket and process
+lifetime, and supplies the absolute prebuilt executable path.
