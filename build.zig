@@ -244,7 +244,7 @@ pub fn build(b: *std.Build) void {
         \\exec "$4" build "-Dtest-llvm=$5" "-Dfixture-policy=$6" --prefix "$7" fixtures
         ,
         "compile-pinned-locker",                    locker_source.?,
-        "2d08f2e8ac9e33c8651608b0531e75f921eaaf90", "cc7cd23b05a02188ecae9653e12a47521301e4ac",
+        "99e44f6a2c224a8c4a720ebad4a1e259d043b0b7", "cc7cd23b05a02188ecae9653e12a47521301e4ac",
         b.graph.zig_exe,                            if (llvm orelse true) "true" else "false",
     });
     compile_locker.addFileArg(fixture_policy);
