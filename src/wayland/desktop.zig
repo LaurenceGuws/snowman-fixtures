@@ -2859,7 +2859,7 @@ fn view_capacity_command(state: *State, conn: *Connection, bytes: []const u8) !b
 
 // This fixture observes actual callback objects without using the
 // presenter's normal single-outstanding-frame contract.
-fn on_core_frame(
+fn on_surface_frame(
     state: *State,
     _: *Connection,
     callback: wl.Callback,
@@ -2885,13 +2885,13 @@ fn on_core_frame(
     return error.UnknownCoreFrame;
 }
 
-fn request_core_frames(state: *State, conn: *Connection) !void {
+fn request_surface_frames(state: *State, conn: *Connection) !void {
     const surface = state.surface orelse return error.NoSurface;
     std.debug.assert(state.core_frames_requested == 0 or state.core_frames_requested == 2);
     const first = state.core_frames_requested;
     for (first..first + 2) |index| {
         const callback = try surface.frame(conn.requests());
-        try conn.setListener(callback, state, on_core_frame);
+        try conn.setListener(callback, state, on_surface_frame);
         state.core_frames[index] = callback;
         state.core_frames_requested += 1;
         recordReceipt(
@@ -2906,7 +2906,7 @@ fn request_core_frames(state: *State, conn: *Connection) !void {
     }
 }
 
-fn core_frame_command(state: *State, conn: *Connection, bytes: []const u8) !bool {
+fn surface_frame_command(state: *State, conn: *Connection, bytes: []const u8) !bool {
     const surface = state.surface orelse return false;
     if (std.mem.eql(u8, bytes, "core-frame-pending")) {
         if (state.frames == 0 or state.core_frames_requested != 0) return error.CoreFrameEpoch;
@@ -2920,7 +2920,7 @@ fn core_frame_command(state: *State, conn: *Connection, bytes: []const u8) !bool
             @backingInt(surface.id),
             0,
         );
-        try request_core_frames(state, conn);
+        try request_surface_frames(state, conn);
         try conn.roundtrip();
         if (state.core_frames_done != 0) return error.UncommittedFrameDelivered;
         recordReceipt(state, "core_frames_pending", 0, 2, 0, 0, 0);
@@ -2930,7 +2930,7 @@ fn core_frame_command(state: *State, conn: *Connection, bytes: []const u8) !bool
         try conn.flush();
         try surface.commit(conn.requests());
         recordReceipt(state, "core_frame_commit", 0, 1, 2, @backingInt(surface.id), 0);
-        try request_core_frames(state, conn);
+        try request_surface_frames(state, conn);
         try surface.commit(conn.requests());
         recordReceipt(state, "core_frame_commit", 0, 2, 2, @backingInt(surface.id), 0);
         const pending = conn.pendingCounts();
@@ -2957,7 +2957,7 @@ fn command(
     bytes: []const u8,
 ) !void {
     const s = conn.requests();
-    if (try core_frame_command(state, conn, bytes)) return;
+    if (try surface_frame_command(state, conn, bytes)) return;
     if (try layer_epoch_command(state, conn, bytes)) return;
     if (try xdg_popup_command(state, conn, bytes)) return;
     if (try epoch_command(state, conn, bytes)) return;

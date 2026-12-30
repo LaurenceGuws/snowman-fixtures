@@ -165,14 +165,14 @@ pub fn build(b: *std.Build) void {
         },
     });
     const present = @import("wayland").addPresent(b, wayland, bindings);
-    const native = target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux;
-    const llvm: ?bool = b.option(bool, "test-llvm", "Use LLVM for native Wayland fixture and tests") orelse (if (native) false else null);
+    const x86_64_linux = target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux;
+    const llvm: ?bool = b.option(bool, "test-llvm", "Use LLVM for native Wayland fixture and tests") orelse (if (x86_64_linux) false else null);
     const imports = [_]std.Build.Module.Import{
         .{ .name = "wayland-client", .module = wayland.module("client") },
         .{ .name = "wayland-protocols", .module = bindings },
         .{ .name = "wayland-present", .module = present },
     };
-    const native_actor = b.addExecutable(.{
+    const wayland_actor = b.addExecutable(.{
         .name = "snowman-fixture-wayland",
         .use_llvm = llvm,
         .use_lld = llvm,
@@ -183,8 +183,8 @@ pub fn build(b: *std.Build) void {
             .imports = &imports,
         }),
     });
-    b.step("wayland", "Build the native Wayland fixture").dependOn(&b.addInstallArtifact(native_actor, .{}).step);
-    const native_actor_tests = b.addTest(.{
+    b.step("wayland", "Build the native Wayland fixture").dependOn(&b.addInstallArtifact(wayland_actor, .{}).step);
+    const wayland_actor_tests = b.addTest(.{
         .name = "snow-desktop-client-tests",
         .use_llvm = llvm,
         .use_lld = llvm,
@@ -195,7 +195,7 @@ pub fn build(b: *std.Build) void {
             .imports = &imports,
         }),
     });
-    b.step("test:wayland", "Test the native Wayland fixture offline").dependOn(&b.addRunArtifact(native_actor_tests).step);
+    b.step("test:wayland", "Test the native Wayland fixture offline").dependOn(&b.addRunArtifact(wayland_actor_tests).step);
 
     // The standalone locker source belongs to Wayspot. Build its exact
     // reviewed checkout only for the separately requested synthetic witnesses.
