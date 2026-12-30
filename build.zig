@@ -28,7 +28,7 @@ pub fn build(b: *std.Build) void {
     const install_qt = b.addInstallFileWithDir(qt.addOutputFileArg("snow-x11-dpi-qt"), .bin, "snow-x11-dpi-qt");
     b.step("qt", "Build the independent Qt/XCB DPI witness").dependOn(&install_qt.step);
 
-    const ime = b.step("ime", "Build independent GTK editor and libwayland IME provider");
+    const ime = b.step("ime", "Build independent GTK fixture and libwayland IME provider");
     const provider_abi = b.addTranslateC(.{
         .root_source_file = b.path("src/ime/provider-abi.h"),
         .target = target,
@@ -57,19 +57,21 @@ pub fn build(b: *std.Build) void {
     ime.dependOn(&b.addInstallArtifact(provider_exe, .{}).step);
 
     const gtk_abi = b.addTranslateC(.{
-        .root_source_file = b.path("src/ime/editor-abi.h"),
+        .root_source_file = b.path("src/gtk/abi.h"),
         .target = target,
         .optimize = optimize,
     });
     gtk_abi.linkSystemLibrary("gtk4", .{});
-    const editor = b.createModule(.{
-        .root_source_file = b.path("src/ime/editor.zig"),
+    const gtk = b.createModule(.{
+        .root_source_file = b.path("src/gtk/main.zig"),
         .target = target,
         .optimize = optimize,
     });
-    editor.addImport("gtk_abi", gtk_abi.createModule());
-    const editor_exe = b.addExecutable(.{ .name = "snowman-ime-editor", .root_module = editor });
-    ime.dependOn(&b.addInstallArtifact(editor_exe, .{}).step);
+    gtk.addImport("gtk_abi", gtk_abi.createModule());
+    const gtk_exe = b.addExecutable(.{ .name = "snowman-fixture-gtk", .root_module = gtk });
+    const gtk_install = b.addInstallArtifact(gtk_exe, .{});
+    b.step("gtk", "Build the independent GTK fixture").dependOn(&gtk_install.step);
+    ime.dependOn(&gtk_install.step);
 
     const vulkan = b.step("vulkan", "Build the independent Vulkan WSI and image producer actors");
     const image_abi = b.addTranslateC(.{

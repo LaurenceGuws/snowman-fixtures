@@ -28,19 +28,25 @@ Source derived from MIT-licensed Snowman commit
 `fbd5997818b963cc1e445132d6a9cfd4a7cbdc0e`; original attribution retained.
 
 
-## IME
+## GTK and IME
 
 ```sh
-zig build -Doptimize=safe ime
+zig build -Doptimize=safe gtk   # GTK actor only
+zig build -Doptimize=safe ime   # shared GTK actor and IME provider
 ```
 
-The optional IME build produces `zig-out/bin/snowman-ime-provider` and
-`zig-out/bin/snowman-ime-editor`. The provider uses the genuine system
-libwayland client API and xkbcommon; the editor uses actual GTK4. Both are
-independent applications receiving synthetic fixture inputs, not Snowman
-product dependencies. The matching public protocol XML is copied verbatim
-with its original license notices. Snowman retains the assertions and
-private scenario launcher and supplies the two exact executable paths.
+The `gtk` build produces `zig-out/bin/snowman-fixture-gtk`. Its explicit
+modes are `ime <json-document>`, `cairo <control-fd>`,
+`gl <control-fd>`, `vulkan <control-fd>` and `lock-trial <control-fd>`.
+Each process owns one actual GTK4 application. The `ime` build also produces
+`zig-out/bin/snowman-ime-provider`, using the genuine system libwayland
+client API and xkbcommon. The matching public protocol XML retains its
+original license notices. Both actors receive synthetic inputs, not
+Snowman product state. The viewer's synthetic lock-trial v1 record is
+only fixed pixel extents and eight stage codes, not authentication.
+Snowman retains the assertions and private scenario launcher and supplies
+exact executable paths. The GTK producer/viewer derives from MIT-licensed
+Snowman revision `383c2114f302b4dd0cc0e2187a8147efb20529bd`.
 
 ## Vulkan
 

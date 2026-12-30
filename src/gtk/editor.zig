@@ -106,13 +106,8 @@ fn emit(value: anytype) !void {
     if (c.fwrite(bytes.ptr, 1, bytes.len, c.stdout) != bytes.len or c.fputc('\n', c.stdout) < 0 or c.fflush(c.stdout) != 0) return error.Output;
 }
 
-/// Keep the JSON argv and JSONL event contract of the editor fixture.
-pub fn main(init: std.process.Init) !void {
-    var args = std.process.Args.Iterator.init(init.minimal.args);
-    defer args.deinit();
-    if (args.next() == null) return error.Arguments;
-    const input = args.next() orelse return error.Arguments;
-    if (args.next() != null) return error.Arguments;
+/// Execute the actual Gtk.Entry witness with its JSON document and JSONL receipts.
+pub fn run(init: std.process.Init, input: []const u8) !void {
     const parsed = try std.json.parseFromSlice(Case, init.gpa, input, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
     defer parsed.deinit();
     if (c.gtk_init_check() == 0) return error.GtkInit;
