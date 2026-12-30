@@ -1,7 +1,7 @@
 //! Finite, independent Vulkan WSI actor. The Vulkan loader needs the actual
 //! libwayland display and surface, while the application owns its event queue.
 const std = @import("std");
-const c = @import("wsi_abi");
+const c = @import("vulkan_abi");
 const burst = 12;
 const flights = 3;
 const image_limit = 16;
@@ -707,15 +707,13 @@ const Renderer = struct {
 };
 
 /// Exercise the actual driver WSI swapchain beside a separate CPU SHM layer.
-pub fn main(init: std.process.Init) !void {
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
-    need(args.len == 3 and std.mem.eql(u8, args[1], "red"));
+pub fn run(init: std.process.Init, node: [:0]const u8) !void {
     var bytes: [1024]u8 = undefined;
     var writer = std.Io.File.stdout().writerStreaming(init.io, &bytes);
     var s: State = .{ .out = &writer.interface };
     const registry = configure(&s);
     const layer = Layer.init(&s);
-    var r = Renderer.init(&s, args[2]);
+    var r = Renderer.init(&s, node);
     var feedbacks: [total]Feedback = @splat(.{});
     var frame_index: u32 = 0;
     var reuse: u32 = 0;

@@ -248,10 +248,8 @@ const Image = struct {
 };
 
 /// Receive the exact private fixture request, then export real DMA-BUF and optional sync_file.
-pub fn main(init: std.process.Init) !void {
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len != 2) return error.RenderNodeRequired;
-    const fd = c.open(args[1].ptr, c.O_RDWR | c.O_CLOEXEC);
+pub fn run(init: std.process.Init, node: [:0]const u8) !void {
+    const fd = c.open(node.ptr, c.O_RDWR | c.O_CLOEXEC);
     try expect(fd >= 0);
     var render_open = true;
     defer if (render_open) std.debug.assert(c.close(fd) == 0);

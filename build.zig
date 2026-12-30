@@ -18,14 +18,14 @@ pub fn build(b: *std.Build) void {
     });
     module.addImport("x11_abi", abi.createModule());
     for (libraries) |library| module.linkSystemLibrary(library, .{});
-    const actor = b.addExecutable(.{ .name = "snow-x11-actor", .root_module = module });
+    const actor = b.addExecutable(.{ .name = "snowman-fixture-x11", .root_module = module });
     b.installArtifact(actor);
 
     // Qt's platform interface is C++; only the explicit native XCB oracle
     // needs the system toolkit and C++ compiler.
     const qt = b.addSystemCommand(&.{ "bash", "-c", "set -e; c++ -std=c++17 -fPIC -pie $(pkg-config --cflags Qt6Gui xcb) \"$1\" -o \"$2\" $(pkg-config --libs Qt6Gui xcb)", "compile-qt-dpi" });
     qt.addFileArg(b.path("src/x11/dpi-qt.cpp"));
-    const install_qt = b.addInstallFileWithDir(qt.addOutputFileArg("snow-x11-dpi-qt"), .bin, "snow-x11-dpi-qt");
+    const install_qt = b.addInstallFileWithDir(qt.addOutputFileArg("snowman-fixture-qt"), .bin, "snowman-fixture-qt");
     b.step("qt", "Build the independent Qt/XCB DPI witness").dependOn(&install_qt.step);
 
     const ime = b.step("ime", "Build independent GTK fixture and libwayland IME provider");
@@ -73,38 +73,20 @@ pub fn build(b: *std.Build) void {
     b.step("gtk", "Build the independent GTK fixture").dependOn(&gtk_install.step);
     ime.dependOn(&gtk_install.step);
 
-    const vulkan = b.step("vulkan", "Build the independent Vulkan WSI and image producer actors");
-    const image_abi = b.addTranslateC(.{
-        .root_source_file = b.path("src/vulkan/image-abi.h"),
+    const vulkan_abi = b.addTranslateC(.{
+        .root_source_file = b.path("src/vulkan/abi.h"),
         .target = target,
         .optimize = optimize,
     });
-    image_abi.linkSystemLibrary("vulkan", .{});
-    const image = b.createModule(.{
-        .root_source_file = b.path("src/vulkan/image.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-    });
-    image.addImport("vulkan_abi", image_abi.createModule());
-    image.linkSystemLibrary("vulkan", .{});
-    const image_exe = b.addExecutable(.{ .name = "snow-wire-vulkan-image", .root_module = image, .use_llvm = true });
-    vulkan.dependOn(&b.addInstallArtifact(image_exe, .{}).step);
-
-    const wsi_abi = b.addTranslateC(.{
-        .root_source_file = b.path("src/vulkan/wsi-abi.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const wsi = b.createModule(.{
-        .root_source_file = b.path("src/vulkan/wsi.zig"),
+    const vulkan = b.createModule(.{
+        .root_source_file = b.path("src/vulkan/main.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
     for ([_][]const u8{ "wayland-client", "vulkan" }) |library| {
-        wsi_abi.linkSystemLibrary(library, .{});
-        wsi.linkSystemLibrary(library, .{});
+        vulkan_abi.linkSystemLibrary(library, .{});
+        vulkan.linkSystemLibrary(library, .{});
     }
     for ([_][]const u8{ "xdg-shell", "wlr-layer-shell-unstable-v1", "presentation-time" }, [_][]const u8{ "xdg-shell", "layer-shell", "presentation-time-client" }) |protocol, stem| {
         const xml = b.path(b.fmt("src/vulkan/protocols/{s}.xml", .{protocol}));
@@ -113,13 +95,13 @@ pub fn build(b: *std.Build) void {
         const declarations = header.addOutputFileArg(b.fmt("{s}.h", .{stem}));
         const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
         code.addFileArg(xml);
-        wsi_abi.addIncludePath(declarations.dirname());
-        wsi.addIncludePath(declarations.dirname());
-        wsi.addCSourceFile(.{ .file = code.addOutputFileArg(b.fmt("{s}.c", .{stem})), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+        vulkan_abi.addIncludePath(declarations.dirname());
+        vulkan.addIncludePath(declarations.dirname());
+        vulkan.addCSourceFile(.{ .file = code.addOutputFileArg(b.fmt("{s}.c", .{stem})), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     }
-    wsi.addImport("wsi_abi", wsi_abi.createModule());
-    const wsi_exe = b.addExecutable(.{ .name = "snowman-desktop-wsi", .root_module = wsi, .use_llvm = true });
-    vulkan.dependOn(&b.addInstallArtifact(wsi_exe, .{}).step);
+    vulkan.addImport("vulkan_abi", vulkan_abi.createModule());
+    const vulkan_exe = b.addExecutable(.{ .name = "snowman-fixture-vulkan", .root_module = vulkan, .use_llvm = true });
+    b.step("vulkan", "Build the independent Vulkan fixture").dependOn(&b.addInstallArtifact(vulkan_exe, .{}).step);
 
     const lock = b.step("lock", "Build the independent libwayland lock admission actor");
     const lock_abi = b.addTranslateC(.{

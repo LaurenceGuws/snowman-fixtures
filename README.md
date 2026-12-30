@@ -13,9 +13,9 @@ zig build -Doptimize=fast
 zig build qt
 ```
 
-The normal build produces `zig-out/bin/snow-x11-actor`, the Xlib/SDL3 actor
+The normal build produces `zig-out/bin/snowman-fixture-x11`, the Xlib/SDL3 actor
 used for window/input, selection and density qualification. The optional
-`zig-out/bin/snow-x11-dpi-qt` exercises the actual Qt C++ platform API. Keep
+`zig-out/bin/snowman-fixture-qt` exercises the actual Qt C++ platform API. Keep
 this small independent oracle in C++ rather than substitute a mock toolkit.
 
 Both executables are inputs to Snowman's isolated X11 qualification, not
@@ -54,9 +54,10 @@ Snowman revision `383c2114f302b4dd0cc0e2187a8147efb20529bd`.
 zig build -Doptimize=safe vulkan
 ```
 
-The optional Vulkan build produces `zig-out/bin/snowman-desktop-wsi` (a real
-libwayland-client/Vulkan window-system integration application) and
-`zig-out/bin/snow-wire-vulkan-image` (an independent Vulkan DMA-BUF producer).
+The optional Vulkan build produces `zig-out/bin/snowman-fixture-vulkan`.
+Its explicit modes are `wsi red <render-node>` (a real libwayland-client/Vulkan
+window-system integration application) and `image <render-node>` (an independent
+Vulkan DMA-BUF producer). Each invocation remains a separate actual process.
 The compositor's scenario assertions remain in Snowman. The private image
 IPC records are reproduced at both endpoint boundaries, with identical fixed
 record sizes and the original synthetic pixel palette; Snowman checks actual
