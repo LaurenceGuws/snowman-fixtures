@@ -2,7 +2,12 @@
     .name = .snowman_fixtures,
     .version = "0.0.1",
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{
+        .wayland = .{
+            .url = "git+https://github.com/LaurenceGuws/zig-wayland-native.git#374e41d868e1369fa51287e405082d2084a123c6",
+            .hash = "wayland-0.2.0-cZMvVLCGCgC3vYqpVeYWTQMbrex3SBSuGCR1IcTdKC_6",
+        },
+    },
     .paths = .{ "build.zig", "build.zig.zon", ".zigversion", ".gitignore", "README.md", "LICENSE", "src" },
     .fingerprint = 0xd46ff40ce1c0e759,
 }

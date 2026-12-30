@@ -77,3 +77,34 @@ copied from Snowman revision `0a574a9f43e470f4d9adcdebe628bfc61f852b9b`.
 No authentication credentials, real PAM, live displays, or product-side policy
 are involved. Snowman owns the assertions, isolated socket and process
 lifetime, and supplies the absolute prebuilt executable path.
+
+## Native Wayland
+
+```sh
+zig build -Doptimize=safe -Dtest-llvm=false wayland test:wayland
+```
+
+The optional `wayland` build produces `zig-out/bin/snowman-fixture-wayland`.
+Use `desktop <actor> <hex-rgb> [role]` for the disposable synthetic desktop
+protocol actor driven by Snowman's private integration runner. Its existing
+stdin commands, event receipts and exit codes are unchanged. Use
+`perf --mode static|small|full --seconds 3 --hz 60 --scale 120` for the
+bounded rendering measurement workload, retaining its existing cursor and
+arm options and `snowman-perf-canary/v1` JSON schema.
+
+These modes connect only through the caller-supplied Wayland environment
+and own separate process lifetimes. The desktop input witness is designed
+for synthetic private fixture sessions with explicitly supplied protocol
+capabilities. Never supply it a live desktop. The performance workload
+receives only its ordinary pointer events; it does not open a keyboard,
+capture screen pixels, inject input, or inspect other windows. Neither
+mode contains product implementation, credentials or private host settings.
+
+The native actors and synthetic XDG lifecycle request vocabulary derive
+from MIT-licensed Snowman revision
+`a9835cf8d073c50774237c045b4f686a9ad1323d`. The public
+[zig-wayland-native](https://github.com/LaurenceGuws/zig-wayland-native)
+dependency is pinned to the same MIT-licensed revision as Snowman.
+Its official Wayland-protocols 1.49 files match Snowman's reviewed XMLs
+byte for byte. The additional fixture XMLs retain their original license
+notices.

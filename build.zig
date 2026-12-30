@@ -136,4 +136,64 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     lock.dependOn(&b.addInstallArtifact(lock_exe, .{}).step);
+
+    // Only these public generated protocols are consumed by the native
+    // desktop and bounded rendering actors. Reuse the pinned package's
+    // official XMLs and the fixture repository's existing licensed XMLs.
+    const wayland = b.dependency("wayland", .{ .target = target, .optimize = optimize });
+    const official = wayland.namedLazyPath("wayland-protocols");
+    const bindings = @import("wayland").addProtocols(b, wayland, .{
+        .target = target,
+        .optimize = optimize,
+        .extra = &.{
+            official.path(b, "stable/viewporter/viewporter.xml"),
+            official.path(b, "stable/presentation-time/presentation-time.xml"),
+            official.path(b, "staging/cursor-shape/cursor-shape-v1.xml"),
+            official.path(b, "stable/tablet/tablet-v2.xml"),
+            official.path(b, "staging/commit-timing/commit-timing-v1.xml"),
+            official.path(b, "staging/fifo/fifo-v1.xml"),
+            official.path(b, "staging/content-type/content-type-v1.xml"),
+            official.path(b, "staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml"),
+            official.path(b, "staging/xdg-dialog/xdg-dialog-v1.xml"),
+            official.path(b, "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
+            official.path(b, "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml"),
+            official.path(b, "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml"),
+            official.path(b, "staging/ext-idle-notify/ext-idle-notify-v1.xml"),
+            b.path("src/vulkan/protocols/wlr-layer-shell-unstable-v1.xml"),
+            b.path("src/ime/protocols/virtual-keyboard-unstable-v1.xml"),
+            b.path("src/wayland/protocols/wlr-virtual-pointer-unstable-v1.xml"),
+        },
+    });
+    const present = @import("wayland").addPresent(b, wayland, bindings);
+    const native = target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux;
+    const llvm: ?bool = b.option(bool, "test-llvm", "Use LLVM for native Wayland fixture and tests") orelse (if (native) false else null);
+    const imports = [_]std.Build.Module.Import{
+        .{ .name = "wayland-client", .module = wayland.module("client") },
+        .{ .name = "wayland-protocols", .module = bindings },
+        .{ .name = "wayland-present", .module = present },
+    };
+    const native_actor = b.addExecutable(.{
+        .name = "snowman-fixture-wayland",
+        .use_llvm = llvm,
+        .use_lld = llvm,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wayland/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &imports,
+        }),
+    });
+    b.step("wayland", "Build the native Wayland fixture").dependOn(&b.addInstallArtifact(native_actor, .{}).step);
+    const native_actor_tests = b.addTest(.{
+        .name = "snow-desktop-client-tests",
+        .use_llvm = llvm,
+        .use_lld = llvm,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wayland/desktop.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &imports,
+        }),
+    });
+    b.step("test:wayland", "Test the native Wayland fixture offline").dependOn(&b.addRunArtifact(native_actor_tests).step);
 }
