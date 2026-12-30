@@ -113,9 +113,10 @@ notices.
 
 The real application source belongs to the standalone Wayspot `locker/`
 package. To exercise the private, synthetic PAM policy with that exact
-source, provide the clean Wayspot checkout with the immutable locker tree pinned in this build (currently
-`edc1089becddfc092fff292c2ff1d925ad268ee7`, introduced by owner commit
-`880bf16f97b287a5cf4e6cf677a71f2df94933d0`):
+source, provide the clean Wayspot checkout with the immutable locker and shared view trees pinned in this build (currently
+`8d0680ff86cca13ab301d4bd3e6a3682fcf40007` and
+`892a95eb53b7d9b339e1f7e16a629c127b5c2d79`, introduced by owner commit
+`2589faac2f8a69cdb4bae06d22e4288d3336d6af`):
 
 ```sh
 zig build -Doptimize=safe -Dcpu=baseline \
@@ -123,7 +124,7 @@ zig build -Doptimize=safe -Dcpu=baseline \
   --prefix "$SCRATCH/stage" lock-witnesses
 ```
 
-The checkout and its exact clean locker subtree are verified before the standalone package is
+The checkout and its exact clean locker and shared view subtrees are verified before the standalone package is
 built. Unrelated Wayspot commits do not change that source identity. This target compiles only the locker package, not the Wayspot shell.
 It creates the synthetic PAM module and service inside the private build
 cache and stages the existing admission probe, lock preview, synthetic PAM

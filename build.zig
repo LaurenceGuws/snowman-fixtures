@@ -201,7 +201,7 @@ pub fn build(b: *std.Build) void {
     // reviewed checkout only for the separately requested synthetic witnesses.
     const witnesses = b.step("lock-witnesses", "Stage synthetic lock and window witnesses from the pinned standalone locker");
     witnesses.dependOn(lock);
-    const locker_source = b.option([]const u8, "locker-source", "Absolute path to a Wayspot checkout with the pinned clean locker tree");
+    const locker_source = b.option([]const u8, "locker-source", "Absolute path to a Wayspot checkout with the pinned clean locker and view trees");
     if (locker_source == null or !std.fs.path.isAbsolute(locker_source.?)) {
         witnesses.dependOn(&b.addFail("lock-witnesses requires an absolute -Dlocker-source path to the pinned Wayspot checkout").step);
         return;
@@ -235,16 +235,17 @@ pub fn build(b: *std.Build) void {
         \\owner=$(realpath "$1")
         \\test "$(git -C "$owner" rev-parse --show-toplevel)" = "$owner"
         \\if test "$(git -C "$owner" rev-parse --verify HEAD:locker 2>/dev/null || :)" != "$2" ||
-        \\   test -n "$(git -C "$owner" status --porcelain --untracked-files=all -- locker)"; then
-        \\    echo 'lock-witnesses: exact clean locker owner tree required' >&2
+        \\   test "$(git -C "$owner" rev-parse --verify HEAD:view 2>/dev/null || :)" != "$3" ||
+        \\   test -n "$(git -C "$owner" status --porcelain --untracked-files=all -- locker view)"; then
+        \\    echo 'lock-witnesses: exact clean locker and view owner trees required' >&2
         \\    exit 1
         \\fi
         \\cd "$owner/locker"
-        \\exec "$3" build "-Dtest-llvm=$4" "-Dfixture-policy=$5" --prefix "$6" fixtures
+        \\exec "$4" build "-Dtest-llvm=$5" "-Dfixture-policy=$6" --prefix "$7" fixtures
         ,
         "compile-pinned-locker",                    locker_source.?,
-        "edc1089becddfc092fff292c2ff1d925ad268ee7", b.graph.zig_exe,
-        if (llvm orelse true) "true" else "false",
+        "8d0680ff86cca13ab301d4bd3e6a3682fcf40007", "892a95eb53b7d9b339e1f7e16a629c127b5c2d79",
+        b.graph.zig_exe,                            if (llvm orelse true) "true" else "false",
     });
     compile_locker.addFileArg(fixture_policy);
     const locker_stage = compile_locker.addOutputDirectoryArg("locker-fixtures");
