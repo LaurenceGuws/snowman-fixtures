@@ -3,6 +3,7 @@ const std = @import("std");
 const editor = @import("editor.zig");
 const source = @import("source.zig");
 
+/// Dispatch one GTK application with a mode-specific input.
 pub fn main(init: std.process.Init) !u8 {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     defer args.deinit();

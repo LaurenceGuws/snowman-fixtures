@@ -3,6 +3,7 @@ const std = @import("std");
 const desktop = @import("desktop.zig");
 const perf = @import("perf.zig");
 
+/// Dispatch exactly one synthetic native Wayland application.
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2) return error.Usage;
