@@ -114,9 +114,9 @@ notices.
 The real application source belongs to the standalone Wayspot `locker/`
 package. To exercise the private, synthetic PAM policy with that exact
 source, provide the clean Wayspot checkout with the immutable locker and shared view trees pinned in this build (currently
-`ae0f4f3a22213fbcec67dae4a91e14e2eab4ab84` and
+`44fde223e7e24bb880ce7987c0add20d3dbb594e` and
 `cc7cd23b05a02188ecae9653e12a47521301e4ac`, introduced by owner commit
-`da676af511d56204a719f632e29bf95cbbea4fcb`):
+`2a916b274345ee3609872848aa4fac07bf6c480b`):
 
 ```sh
 zig build -Doptimize=safe -Dcpu=baseline \
