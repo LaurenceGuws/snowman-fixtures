@@ -196,4 +196,60 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.step("test:wayland", "Test the native Wayland fixture offline").dependOn(&b.addRunArtifact(native_actor_tests).step);
+
+    // The standalone locker source belongs to Wayspot. Build its exact
+    // reviewed checkout only for the separately requested synthetic witnesses.
+    const witnesses = b.step("lock-witnesses", "Stage synthetic lock and window witnesses from the pinned standalone locker");
+    witnesses.dependOn(lock);
+    const locker_source = b.option([]const u8, "locker-source", "Absolute path to a Wayspot checkout with the pinned clean locker tree");
+    if (locker_source == null or !std.fs.path.isAbsolute(locker_source.?)) {
+        witnesses.dependOn(&b.addFail("lock-witnesses requires an absolute -Dlocker-source path to the pinned Wayspot checkout").step);
+        return;
+    }
+    const policy_module = b.createModule(.{
+        .root_source_file = b.path("src/lock/pam.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    policy_module.linkSystemLibrary("pam", .{});
+    const policy_library = b.addLibrary(.{
+        .name = "snowman-pam-fixture",
+        .linkage = .dynamic,
+        .root_module = policy_module,
+        .use_llvm = llvm,
+        .use_lld = llvm,
+    });
+    const policy = b.addSystemCommand(&.{
+        "sh",          "-ec",
+        \\module=$(realpath "$1")
+        \\printf 'auth required %s\naccount required %s\n' "$module" "$module" > "$2"
+        ,
+        "lock-policy",
+    });
+    policy.addFileArg(policy_library.getEmittedBin());
+    const fixture_policy = policy.addOutputFileArg("snowman-lock");
+
+    const compile_locker = b.addSystemCommand(&.{
+        "sh",                                       "-ec",
+        \\owner=$(realpath "$1")
+        \\test "$(git -C "$owner" rev-parse --show-toplevel)" = "$owner"
+        \\if test "$(git -C "$owner" rev-parse --verify HEAD:locker 2>/dev/null || :)" != "$2" ||
+        \\   test -n "$(git -C "$owner" status --porcelain --untracked-files=all -- locker)"; then
+        \\    echo 'lock-witnesses: exact clean locker owner tree required' >&2
+        \\    exit 1
+        \\fi
+        \\cd "$owner/locker"
+        \\exec "$3" build "-Dtest-llvm=$4" "-Dfixture-policy=$5" --prefix "$6" fixtures
+        ,
+        "compile-pinned-locker",                    locker_source.?,
+        "edc1089becddfc092fff292c2ff1d925ad268ee7", b.graph.zig_exe,
+        if (llvm orelse true) "true" else "false",
+    });
+    compile_locker.addFileArg(fixture_policy);
+    const locker_stage = compile_locker.addOutputDirectoryArg("locker-fixtures");
+    // Revalidate commit/clean source even when the nested native build is hot.
+    compile_locker.has_side_effects = true;
+    for ([_][]const u8{ "snowman-lock-preview", "snowman-lock-pam-fixture", "snowman-pam-window-fixture" }) |name|
+        witnesses.dependOn(&b.addInstallFileWithDir(locker_stage.path(b, b.fmt("bin/{s}", .{name})), .bin, name).step);
 }

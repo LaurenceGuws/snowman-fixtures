@@ -108,3 +108,31 @@ dependency is pinned to the same MIT-licensed revision as Snowman.
 Its official Wayland-protocols 1.49 files match Snowman's reviewed XMLs
 byte for byte. The additional fixture XMLs retain their original license
 notices.
+
+### Synthetic locker witnesses
+
+The real application source belongs to the standalone Wayspot `locker/`
+package. To exercise the private, synthetic PAM policy with that exact
+source, provide the clean Wayspot checkout with the immutable locker tree pinned in this build (currently
+`edc1089becddfc092fff292c2ff1d925ad268ee7`, introduced by owner commit
+`880bf16f97b287a5cf4e6cf677a71f2df94933d0`):
+
+```sh
+zig build -Doptimize=safe -Dcpu=baseline \
+  -Dlocker-source="$WAYSPOT" --cache-dir "$SCRATCH/fixture-cache" \
+  --prefix "$SCRATCH/stage" lock-witnesses
+```
+
+The checkout and its exact clean locker subtree are verified before the standalone package is
+built. Unrelated Wayspot commits do not change that source identity. This target compiles only the locker package, not the Wayspot shell.
+It creates the synthetic PAM module and service inside the private build
+cache and stages the existing admission probe, lock preview, synthetic PAM
+lock and synthetic PAM window artifacts. Their policy path is bound at
+compile time. Keep the private cache alive for the lifetime of those
+artifacts; it is not a host PAM policy. The real locker is never built or
+installed by this fixture target, and is not a fixture dependency.
+
+Before a synthetic scenario, query each of the three graphical artifacts
+with `--fixture-kind` in an empty environment. They identify their
+distinct compile-time fixture purpose before connecting or authenticating.
+The real locker rejects that argument and has no fixture identity mode.
