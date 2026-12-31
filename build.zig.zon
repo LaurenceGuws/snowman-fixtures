@@ -3,6 +3,7 @@
     .version = "0.0.1",
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        .debug_mod = .{ .url = "git+https://github.com/LaurenceGuws/debug-mod.git#a767f89c68d12a700c47073cde8d6f5aedd5734c", .hash = "debug_mod-0.4.0-KU3RcrrzAACwU5KzepZ9K-0by99yP2BpicxWr-yNXYCl" },
         .wayland = .{
             .url = "git+https://github.com/LaurenceGuws/zig-wayland-native.git#374e41d868e1369fa51287e405082d2084a123c6",
             .hash = "wayland-0.2.0-cZMvVLCGCgC3vYqpVeYWTQMbrex3SBSuGCR1IcTdKC_6",

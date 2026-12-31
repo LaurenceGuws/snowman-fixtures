@@ -239,9 +239,7 @@ fn frameEvent(ctx: ?*anyopaque, _: u32) void {
 }
 
 fn now() !u64 {
-    var ts: linux.timespec = undefined;
-    if (std.posix.errno(linux.clock_gettime(.MONOTONIC, &ts)) != .SUCCESS) return error.Clock;
-    return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
+    return @import("debug").clock.now(.MONOTONIC);
 }
 
 // Same content in small and full modes: one 32x32 buffer-pixel square

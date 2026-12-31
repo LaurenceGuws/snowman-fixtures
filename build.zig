@@ -3,6 +3,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const diagnostics = b.dependency("debug_mod", .{ .target = target, .optimize = optimize }).module("debug");
     const libraries = [_][]const u8{ "SDL3", "X11", "Xi", "Xrandr", "Xfixes", "Xcursor" };
     const abi = b.addTranslateC(.{
         .root_source_file = b.path("src/x11/abi.h"),
@@ -16,6 +17,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    module.addImport("debug", diagnostics);
     module.addImport("x11_abi", abi.createModule());
     for (libraries) |library| module.linkSystemLibrary(library, .{});
     const actor = b.addExecutable(.{ .name = "snowman-fixture-x11", .root_module = module });
@@ -168,6 +170,7 @@ pub fn build(b: *std.Build) void {
     const x86_64_linux = target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux;
     const llvm: ?bool = b.option(bool, "test-llvm", "Use LLVM for native Wayland fixture and tests") orelse (if (x86_64_linux) false else null);
     const imports = [_]std.Build.Module.Import{
+        .{ .name = "debug", .module = diagnostics },
         .{ .name = "wayland-client", .module = wayland.module("client") },
         .{ .name = "wayland-protocols", .module = bindings },
         .{ .name = "wayland-present", .module = present },

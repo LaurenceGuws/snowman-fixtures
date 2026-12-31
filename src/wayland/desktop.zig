@@ -226,9 +226,7 @@ const State = struct {
 };
 
 fn monotonicNs() u64 {
-    var now: linux.timespec = undefined;
-    if (std.posix.errno(linux.clock_gettime(.MONOTONIC, &now)) != .SUCCESS) return 0;
-    return @as(u64, @intCast(now.sec)) * 1_000_000_000 + @as(u64, @intCast(now.nsec));
+    return @import("debug").clock.now(.MONOTONIC) catch 0;
 }
 
 fn writeLine(bytes: []const u8) void {

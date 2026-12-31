@@ -16,11 +16,7 @@ const Presentation = struct {
 
 /// Emit one bounded, typed observation for either real X11 actor mode.
 pub fn receipt(event: []const u8, args: [4]i64, presentation: Presentation) !void {
-    var time: linux.timespec = undefined;
-    if (linux.errno(linux.clock_gettime(.MONOTONIC, &time)) != .SUCCESS)
-        return error.Clock;
-    const ns = @as(u64, @intCast(time.sec)) * 1_000_000_000 +
-        @as(u64, @intCast(time.nsec));
+    const ns = try @import("debug").clock.now(.MONOTONIC);
     var buffer: [512]u8 = undefined;
     const bytes = try std.fmt.bufPrint(
         &buffer,
