@@ -6,6 +6,7 @@
 #include "xdg-shell.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/sync_file.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <sys/mman.h>

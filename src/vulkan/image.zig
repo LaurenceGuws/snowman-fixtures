@@ -9,6 +9,7 @@ const Metadata = ipc.Metadata;
 const side = ipc.side;
 const modifier_limit = ipc.modifier_limit;
 const planes_limit = ipc.planes;
+const dependency_fd = 3;
 
 fn vk(result: c.VkResult) !void {
     try equal(c.VK_SUCCESS, result);
@@ -114,16 +115,13 @@ const Image = struct {
             c.VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, c.VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
             c.VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
         };
-        var timeline: c.VkPhysicalDeviceTimelineSemaphoreFeatures = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
         if (pending) {
-            var features: c.VkPhysicalDeviceFeatures2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &timeline };
-            c.vkGetPhysicalDeviceFeatures2(gpu, &features);
-            try expect(timeline.timelineSemaphore != 0);
             var props: c.VkExternalSemaphoreProperties = .{ .sType = c.VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
             c.vkGetPhysicalDeviceExternalSemaphoreProperties(gpu, &.{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, .handleType = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT }, &props);
-            try expect(props.externalSemaphoreFeatures & c.VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT != 0);
+            const required = c.VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | c.VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+            try expect(props.externalSemaphoreFeatures & required == required);
         }
-        try vk(c.vkCreateDevice(gpu, &.{ .sType = c.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = if (pending) &timeline else null, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .enabledExtensionCount = if (pending) 5 else 4, .ppEnabledExtensionNames = &extensions }, null, &image.device));
+        try vk(c.vkCreateDevice(gpu, &.{ .sType = c.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .enabledExtensionCount = if (pending) 5 else 4, .ppEnabledExtensionNames = &extensions }, null, &image.device));
         const device = image.device;
         c.vkGetDeviceQueue(device, family, 0, &image.queue);
         const modifier: c.VkImageDrmFormatModifierListCreateInfoEXT = .{ .sType = c.VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, .drmFormatModifierCount = 1, .pDrmFormatModifiers = &image.meta.modifier };
@@ -193,15 +191,22 @@ const Image = struct {
         }
         var submit: c.VkSubmitInfo = .{ .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command };
         if (pending) {
-            const ty: c.VkSemaphoreTypeCreateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = c.VK_SEMAPHORE_TYPE_TIMELINE };
-            try vk(c.vkCreateSemaphore(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ty }, null, &image.gate));
+            // The producer consumes the already-submitted dependency on fd 3.
+            // The exported semaphore below belongs to the real image write.
+            try vk(c.vkCreateSemaphore(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }, null, &image.gate));
+            // zig-audit: acknowledge ptr_cast
+            // reason: Exact device extension entry point for temporary sync-file import.
+            const import_fd: c.PFN_vkImportSemaphoreFdKHR = @ptrCast(c.vkGetDeviceProcAddr(device, "vkImportSemaphoreFdKHR"));
+            try vk((import_fd orelse return error.SemaphoreImportDispatch)(device, &.{
+                .sType = c.VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+                .semaphore = image.gate,
+                .flags = c.VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+                .handleType = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                .fd = dependency_fd,
+            }));
             const ext: c.VkExportSemaphoreCreateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
             try vk(c.vkCreateSemaphore(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ext }, null, &image.completion));
-            const gate_value: u64 = 1;
-            const binary_value: u64 = 0;
-            const values: c.VkTimelineSemaphoreSubmitInfo = .{ .sType = c.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &gate_value, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &binary_value };
             const stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-            submit.pNext = &values;
             submit.waitSemaphoreCount = 1;
             submit.pWaitSemaphores = &image.gate;
             submit.pWaitDstStageMask = &stage;
@@ -222,9 +227,8 @@ const Image = struct {
         try out.print("vulkan_modifier={x:0>16} planes={d} extent={d} queue_idle={d} foreign_release_queued=1 pending_image_write={d}\n", .{ image.meta.modifier, image.meta.planes, image.meta.extent, @intFromBool(!pending), @intFromBool(pending) });
     }
 
-    fn openGate(image: *Image, out: *std.Io.Writer) !void {
+    fn awaitWrite(image: *Image, out: *std.Io.Writer) !void {
         try expect(image.gate != null and image.fence >= 0);
-        try vk(c.vkSignalSemaphore(image.device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = image.gate, .value = 1 }));
         try vk(c.vkQueueWaitIdle(image.queue));
         var fence: c.struct_pollfd = .{ .fd = image.fence, .events = c.POLLIN };
         try expect(c.poll(&fence, 1, 2000) == 1 and fence.revents & c.POLLIN != 0);
@@ -248,14 +252,21 @@ const Image = struct {
 };
 
 /// Receive the exact private fixture request, then export real DMA-BUF and optional sync_file.
-pub fn run(init: std.process.Init, node: [:0]const u8) !void {
+pub fn run(init: std.process.Init, node: [:0]const u8, pending: bool) !void {
+    if (pending) {
+        const linux = std.os.linux;
+        var info: c.struct_sync_file_info = .{};
+        const query = linux.IOCTL.IOWR('>', 4, c.struct_sync_file_info);
+        if (linux.errno(linux.ioctl(dependency_fd, query, @intFromPtr(&info))) != .SUCCESS or
+            info.status != 0 or info.num_fences == 0) return error.PendingDependencyRequired;
+    }
     const fd = c.open(node.ptr, c.O_RDWR | c.O_CLOEXEC);
     try expect(fd >= 0);
     var render_open = true;
     defer if (render_open) std.debug.assert(c.close(fd) == 0);
     var request: Request = undefined;
     try equal(@as(isize, @sizeOf(Request)), c.recv(c.STDIN_FILENO, &request, @sizeOf(Request), c.MSG_TRUNC));
-    try expect(request.count > 0 and request.count <= modifier_limit and request.linear <= 1 and request.pending <= 1);
+    try expect(request.count > 0 and request.count <= modifier_limit and request.linear <= 1 and request.pending == @intFromBool(pending));
     const width = if (request.matrix_width != 0) request.matrix_width else side;
     const height = if (request.matrix_height != 0) request.matrix_height else side;
     try expect(width >= 4 and width <= 3840 and height > 0 and height <= 2160 and ((request.matrix_format == 0 and request.matrix_width == 0 and request.matrix_height == 0) or (request.matrix_width != 0 and request.matrix_height != 0 and (request.matrix_format == 0x34325258 or request.matrix_format == 0x34325241 or request.matrix_format == 0x34324241))));
@@ -279,7 +290,7 @@ pub fn run(init: std.process.Init, node: [:0]const u8) !void {
         var command: u8 = 0;
         const authorized = sent == @sizeOf(Metadata) and c.poll(&peer, 1, 5000) == 1 and c.recv(c.STDIN_FILENO, &command, 1, c.MSG_TRUNC) == 1 and command == 'G';
         // Even on peer failure, retire the submitted work before destroying the device.
-        try image.openGate(out);
+        try image.awaitWrite(out);
         if (!authorized or c.send(c.STDIN_FILENO, "D", 1, c.MSG_NOSIGNAL) != 1) {
             image.finish();
             image_open = false;

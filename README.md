@@ -56,8 +56,13 @@ zig build -Doptimize=safe vulkan
 
 The optional Vulkan build produces `zig-out/bin/snowman-fixture-vulkan`.
 Its explicit modes are `wsi red <render-node>` (a real libwayland-client/Vulkan
-window-system integration application) and `image <render-node>` (an independent
-Vulkan DMA-BUF producer). Each invocation remains a separate actual process.
+window-system integration application), `image <render-node>` (a completed
+Vulkan DMA-BUF) and `image-pending <render-node>` (a queued Vulkan write).
+For a pending write, the caller passes an unsignaled Linux sync file on
+descriptor 3. Vulkan consumes it as the input to the transfer. The returned
+sync file is the independent completion of that write. The caller releases
+the input before sending G; the producer confirms completion with D.
+Each invocation remains a separate process.
 The compositor's scenario assertions remain in Snowman. The private image
 IPC records are reproduced at both endpoint boundaries, with identical fixed
 record sizes and the original synthetic pixel palette; Snowman checks actual
