@@ -5,6 +5,18 @@ fixture side owns its toolkit and operating-system ABI; Snowman owns the
 assertions, the isolated session and the process lifetime. This repository
 does not start a compositor or install system packages.
 
+## Offline checks
+
+`zig build test` runs the offline tests without a display or system toolkit.
+The current tests cover Wayland desktop input parsing and performance
+workload limits. `test:wayland` selects that same suite directly.
+
+`zig build check` also compiles the X11 and native Wayland actors without
+staging or launching them, checks formatting and runs `zig-audit check`.
+Run it from a Git checkout with SDL3, X11, Xi, Xrandr, Xfixes and Xcursor
+development files. Optional toolkit, GPU and locker builds remain explicit.
+Neither command qualifies live compositor behavior.
+
 ## X11
 
 ```sh

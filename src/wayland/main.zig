@@ -13,3 +13,8 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "perf")) return perf.run(init, args[1..]);
     return error.Usage;
 }
+
+test {
+    std.testing.refAllDecls(desktop);
+    std.testing.refAllDecls(perf);
+}

@@ -191,14 +191,22 @@ pub fn build(b: *std.Build) void {
         .name = "snow-desktop-client-tests",
         .use_llvm = llvm,
         .use_lld = llvm,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/wayland/desktop.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &imports,
-        }),
+        .root_module = wayland_actor.root_module,
     });
-    b.step("test:wayland", "Test the native Wayland fixture offline").dependOn(&b.addRunArtifact(wayland_actor_tests).step);
+    const wayland_tests = b.step("test:wayland", "Run offline Wayland desktop and performance actor tests");
+    wayland_tests.dependOn(&b.addRunArtifact(wayland_actor_tests).step);
+    const tests = b.step("test", "Run all offline fixture tests without a display");
+    tests.dependOn(wayland_tests);
+
+    const check = b.step("check", "Compile X11 and Wayland actors, run offline tests, audit and check formatting");
+    check.dependOn(&actor.step);
+    check.dependOn(&wayland_actor.step);
+    check.dependOn(tests);
+    check.dependOn(&b.addSystemCommand(&.{ "zig-audit", "check" }).step);
+    check.dependOn(&b.addFmt(.{
+        .paths = &.{ b.path("build.zig"), b.path("build.zig.zon"), b.path("src") },
+        .check = true,
+    }).step);
 
     // The standalone locker source belongs to Wayspot. Build its exact
     // reviewed checkout only for the separately requested synthetic witnesses.

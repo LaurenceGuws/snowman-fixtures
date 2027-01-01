@@ -447,3 +447,17 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     }
     try receipt(&state, init.gpa, if (complete and state.running) "complete" else "closed", try now());
 }
+
+test "performance workload accepts its endpoint budgets and rejects out-of-range requests" {
+    const low = try Options.parse(&.{ "perf", "--seconds", "3", "--hz", "1", "--scale", "120" });
+    try std.testing.expectEqual(Options{ .seconds = 3, .hz = 1, .scale = 120 }, low);
+    const high = try Options.parse(&.{ "perf", "--seconds", "120", "--hz", "240", "--scale", "240" });
+    try std.testing.expectEqual(Options{ .seconds = 120, .hz = 240, .scale = 240 }, high);
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--seconds", "2" }));
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--seconds", "121" }));
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--hz", "0" }));
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--hz", "241" }));
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--scale", "119" }));
+    try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--scale", "241" }));
+    try std.testing.expectError(error.Usage, Options.parse(&.{ "perf", "--hz" }));
+}
