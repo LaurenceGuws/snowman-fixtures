@@ -242,15 +242,21 @@ fn now() !u64 {
     return @import("debug").clock.now(.MONOTONIC);
 }
 
+fn bufferSide(logical: u32, scale: u32) !u32 {
+    if (logical == 0 or logical > 4096) return error.InvalidSize;
+    const pixels = (@as(u64, logical) * scale + 60) / 120;
+    if (pixels == 0 or pixels > 4096) return error.InvalidSize;
+    return @intCast(pixels);
+}
+
 // Same content in small and full modes: one 32x32 buffer-pixel square
 // alternates color. Only the declared damage differs. Fresh SHM storage is
 // initialized once; retained buffers only receive the square write.
-fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter, viewport: wp.Viewport) !bool {
-    if (state.width == 0 or state.height == 0 or state.width > 4096 or state.height > 4096) return error.InvalidSize;
-    const w = (state.width * state.opt.scale + 60) / 120;
-    const h = (state.height * state.opt.scale + 60) / 120;
-    if (w > 4096 or h > 4096) return error.InvalidSize;
-    const resized = !std.meta.eql(state.drawn, [2]u32{ w, h });
+fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter, viewport: wp.Viewport, due: bool) !bool {
+    const size = [2]u32{ try bufferSide(state.width, state.opt.scale), try bufferSide(state.height, state.opt.scale) };
+    const resized = !std.meta.eql(state.drawn, size);
+    if (!resized and !state.marker_dirty and !due) return false;
+    const w, const h = size;
     const buffer = (try pool.acquire(w, h, .xrgb8888)) orelse {
         state.counts.buffer_unavailable += 1;
         return false;
@@ -293,7 +299,7 @@ fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter
     const rect: [1]present.Presenter.Rect = .{.{ .x = @intCast(x), .y = @intCast(y), .width = @intCast(side), .height = @intCast(side) }};
     if (resized) try viewport.setDestination(presenter.conn.requests(), @intCast(state.width), @intCast(state.height));
     try presenter.present(buffer, .{ .damage = if (full) null else &rect });
-    state.drawn = .{ w, h };
+    state.drawn = size;
     state.marker_dirty = false;
     state.counts.commits += 1;
     state.counts.damage_pixels += if (full) @as(u64, w) * h else @as(u64, side) * side;
@@ -402,12 +408,8 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
             }
         }
         if (state.configured and presenter.ready()) {
-            const w = (state.width * opt.scale + 60) / 120;
-            const h = (state.height * opt.scale + 60) / 120;
-            const resized = !std.meta.eql(state.drawn, [2]u32{ w, h });
-            if (resized or state.marker_dirty or (state.armed and opt.mode != .static and t >= next_paint)) {
-                if (try paint(&state, pool, presenter, viewport)) next_paint = t + period;
-            }
+            const due = state.armed and opt.mode != .static and t >= next_paint;
+            if (try paint(&state, pool, presenter, viewport, due)) next_paint = t + period;
         }
         if (!state.armed and state.counts.callbacks > 0 and !waiting_reported) {
             state.arm_ready = true;
@@ -460,4 +462,13 @@ test "performance workload accepts its endpoint budgets and rejects out-of-range
     try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--scale", "119" }));
     try std.testing.expectError(error.InvalidOptions, Options.parse(&.{ "perf", "--scale", "241" }));
     try std.testing.expectError(error.Usage, Options.parse(&.{ "perf", "--hz" }));
+}
+
+test "scaled buffer sides round once and reject oversized configure before allocation" {
+    try std.testing.expectEqual(@as(u32, 2), try bufferSide(1, 180));
+    try std.testing.expectEqual(@as(u32, 4096), try bufferSide(4096, 120));
+    try std.testing.expectEqual(@as(u32, 4096), try bufferSide(2048, 240));
+    try std.testing.expectError(error.InvalidSize, bufferSide(2049, 240));
+    try std.testing.expectError(error.InvalidSize, bufferSide(0, 120));
+    try std.testing.expectError(error.InvalidSize, bufferSide(std.math.maxInt(i32), 240));
 }
