@@ -63,6 +63,10 @@ Snowman revision `383c2114f302b4dd0cc0e2187a8147efb20529bd`.
 
 ## Vulkan
 
+This optional target requires `wayland-scanner` on `PATH` and the Wayland
+client and Vulkan development headers and libraries. The protocol XML is
+[checked in](src/vulkan/protocols).
+
 ```sh
 zig build -Doptimize=safe vulkan
 ```
