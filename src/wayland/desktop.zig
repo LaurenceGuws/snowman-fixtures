@@ -12,6 +12,8 @@ const zwlr = protocol.zwlr;
 const ext = protocol.ext;
 const zxdg = protocol.zxdg;
 const wp = protocol.wp;
+const actor_fixture = @import("fixture.zig");
+const popups = @import("popup.zig");
 
 const Role = enum {
     toplevel,
@@ -87,29 +89,6 @@ const BoundsChild = struct {
 // The depth fixture deliberately exercises the public runtime budget
 // and one excess role without importing the compositor's policy.
 
-// Bounded popup resources live at stable addresses within the actor.
-const XdgPopup = struct {
-    owner: *State,
-    rgb: u32,
-    dismissed: bool = false,
-    surface: wl.Surface,
-    base: xdg.Surface,
-    role: ?xdg.Popup,
-    pool: *present.BufferPool,
-    presenter: *present.Presenter,
-    rect: [4]i32 = @splat(0),
-    serial: u32 = 0,
-    acknowledged: bool = false,
-    committed_size: [2]i32 = @splat(0),
-    geometry_frame_pending: bool = false,
-    watch_reactive: bool = false,
-    watch_reposition: bool = false,
-    watch_reposition_batch: bool = false,
-    // Terminal malformed request: retain acceptance/rejection at the
-    // roundtrip, rather than applying or acknowledging new geometry.
-    observe_invalid_reposition: bool = false,
-};
-
 const Configure = struct {
     serial: u32,
     width: u32,
@@ -125,8 +104,7 @@ const State = struct {
     shell_registry: ?wl.Registry = null,
     shell_global: ?u32 = null,
     lifecycle_exit: ?u8 = null,
-    xdg_positioner: ?xdg.Positioner = null,
-    xdg_popups: [2]?XdgPopup = @splat(null),
+    popup: popups.Owner = .{},
     subcompositor: ?wl.Subcompositor = null,
     bounds_child: ?BoundsChild = null,
     bounds_frame_pending: bool = false,
@@ -165,7 +143,7 @@ const State = struct {
     core_frames_requested: u8 = 0,
     core_frames_done: u8 = 0,
     core_frame_completed: [4]bool = @splat(false),
-    popup_shm: ?*present.Shm = null,
+    present_shm: ?*present.Shm = null,
     shm: ?wl.Shm = null,
     shell: ?xdg.WmBase = null,
     // A presenter may retain one frame callback across a later configure
@@ -195,14 +173,11 @@ const State = struct {
     pointer: ?wl.Pointer = null,
     keyboard_focused: bool = false,
     pointer_focused: bool = false,
-    popup_input_watch: bool = false,
-    popup_pointer_surface: u32 = 0,
-    popup_button_serial: u32 = 0,
     keyboard_manager: ?zwp.VirtualKeyboardManagerV1 = null,
     pointer_manager: ?zwlr.VirtualPointerManagerV1 = null,
     virtual_keyboard: ?zwp.VirtualKeyboardV1 = null,
     virtual_pointer: ?zwlr.VirtualPointerV1 = null,
-    actor: []const u8,
+    receipt: actor_fixture.Receipt,
     rgb: u32,
     width: u32 = 640,
     height: u32 = 480,
@@ -215,8 +190,6 @@ const State = struct {
     running: bool = true,
     configures: u32 = 0,
     frames: u32 = 0,
-    xdg_version: u32 = 0,
-    advertised_xdg_version: u32 = 0,
     ack_serial: u32 = 0,
     preferred_output_null: bool = false,
     fullscreen_content: FullscreenContent = .normal,
@@ -225,36 +198,17 @@ const State = struct {
     buffer_transparent: bool = false,
 };
 
-fn monotonicNs() u64 {
-    return @import("debug").clock.now(.MONOTONIC) catch 0;
-}
-
-fn writeLine(bytes: []const u8) void {
-    var at: usize = 0;
-    while (at < bytes.len) {
-        const got = linux.write(1, bytes[at..].ptr, bytes.len - at);
-        switch (std.posix.errno(got)) {
-            .SUCCESS => {
-                if (got == 0) return;
-                at += got;
-            },
-            .INTR => continue,
-            else => return,
-        }
-    }
-}
-
 fn record(state: *const State, event: []const u8) void {
     const frame = if (std.mem.eql(u8, event, "frame_done")) state.layer_frame else null;
     var buf: [512]u8 = undefined;
     const line = std.fmt.bufPrint(
         &buf,
         "{{\"t_ns\":{d},\"actor\":\"{s}\",\"event\":\"{s}\",\"width\":{d},\"height\":{d},\"fullscreen\":{},\"maximized\":{},\"pending_fullscreen\":{},\"configures\":{d},\"frames\":{d},\"xdg_version\":{d},\"advertised_xdg_version\":{d},\"ack_serial\":{d},\"preferred_output_null\":{},\"buffer_width\":{d},\"buffer_height\":{d},\"buffer_transparent\":{},\"state_bits\":{d}}}\n",
-        .{ monotonicNs(), state.actor, event, if (frame) |f| f.width else state.width, if (frame) |f| f.height else state.height, state.fullscreen, state.maximized, state.pending_fullscreen, if (frame) |f| f.commits else state.configures, state.frames, state.xdg_version, state.advertised_xdg_version, if (frame) |f| f.serial else state.ack_serial, state.preferred_output_null, if (frame) |f| f.buffer_width else state.buffer_width, if (frame) |f| f.buffer_height else state.buffer_height, state.buffer_transparent, state.configure_states },
+        .{ actor_fixture.monotonicNs(), state.receipt.actor, event, if (frame) |f| f.width else state.width, if (frame) |f| f.height else state.height, state.fullscreen, state.maximized, state.pending_fullscreen, if (frame) |f| f.commits else state.configures, state.frames, state.receipt.xdg_version, state.receipt.advertised_xdg_version, if (frame) |f| f.serial else state.ack_serial, state.preferred_output_null, if (frame) |f| f.buffer_width else state.buffer_width, if (frame) |f| f.buffer_height else state.buffer_height, state.buffer_transparent, state.configure_states },
         // zig-audit: acknowledge catch_unreachable
         // reason: Fixed JSON fields, bounded actor names and a 512-byte output buffer bound the serialized line.
     ) catch unreachable;
-    writeLine(line);
+    actor_fixture.writeLine(line);
 }
 
 fn protocolError(state: *const State, conn: *Connection) void {
@@ -264,11 +218,11 @@ fn protocolError(state: *const State, conn: *Connection) void {
     const line = std.fmt.bufPrint(
         &buf,
         "{{\"t_ns\":{d},\"actor\":\"{s}\",\"event\":\"protocol_error\",\"interface\":\"{s}\",\"code\":{d},\"object_id\":{d},\"errno\":71}}\n",
-        .{ monotonicNs(), state.actor, interface, fault.code, @backingInt(fault.object) },
+        .{ actor_fixture.monotonicNs(), state.receipt.actor, interface, fault.code, @backingInt(fault.object) },
         // zig-audit: acknowledge catch_unreachable
         // reason: Fixed JSON fields, bounded actor names and a 512-byte output buffer bound the serialized line.
     ) catch unreachable;
-    writeLine(line);
+    actor_fixture.writeLine(line);
 }
 
 fn onRegistry(state: *State, conn: *Connection, registry: wl.Registry, event: wl.Registry.Event) !void {
@@ -300,10 +254,10 @@ fn onRegistry(state: *State, conn: *Connection, registry: wl.Registry, event: wl
         // client-selected binding; both are evidence, neither is assumed.
         state.shell_registry = registry;
         state.shell_global = global.name;
-        state.advertised_xdg_version = global.version;
+        state.receipt.advertised_xdg_version = global.version;
         if (global.version < 3) return error.UnsupportedFixtureVersion;
-        state.xdg_version = 3;
-        state.shell = try registry.bind(s, global.name, xdg.WmBase, state.xdg_version);
+        state.receipt.xdg_version = 3;
+        state.shell = try registry.bind(s, global.name, xdg.WmBase, state.receipt.xdg_version);
     } else if (std.mem.eql(u8, global.interface, "ext_session_lock_manager_v1")) {
         if (global.version != 1 or state.lock_global_seen) return error.LockGlobalMismatch;
         state.lock_global_seen = true;
@@ -416,7 +370,7 @@ fn syncObservedPair(state: *State, conn: *Connection, seat: wl.Seat, caps: wl.Se
         if (state.pointer) |pointer| try pointer.release(conn.requests());
         state.pointer = null;
         state.pointer_focused = false;
-        state.popup_pointer_surface = 0;
+        state.popup.pointer_surface = 0;
     }
     if (caps.keyboard and state.keyboard == null) {
         const keyboard = try seat.getKeyboard(conn.requests());
@@ -457,24 +411,17 @@ fn onKeyboard(state: *State, _: *Connection, _: wl.Keyboard, event: wl.Keyboard.
 }
 
 fn onPointer(state: *State, _: *Connection, _: wl.Pointer, event: wl.Pointer.Event) void {
+    state.popup.pointer(event, state.seat);
     switch (event) {
         .enter => |entered| {
-            state.popup_pointer_surface = @backingInt(entered.surface.id);
-            if (state.popup_input_watch) recordReceipt(state, "xdg_popup_pointer_enter", entered.serial, state.popup_pointer_surface, 0, 0, 0);
             state.pointer_focused = state.surface != null and entered.surface.id == state.surface.?.id;
             if (state.pointer_focused) record(state, "pointer_enter");
         },
         .leave => {
-            if (state.popup_input_watch) recordReceipt(state, "xdg_popup_pointer_leave", 0, state.popup_pointer_surface, 0, 0, 0);
-            state.popup_pointer_surface = 0;
             state.pointer_focused = false;
             record(state, "pointer_leave");
         },
         .button => |button| {
-            if (state.popup_input_watch) {
-                if (button.button == 272 and button.state == .pressed) state.popup_button_serial = button.serial;
-                recordReceipt(state, "xdg_popup_button", button.serial, state.popup_pointer_surface, button.button, @backingInt(button.state), @backingInt(state.seat.?.id));
-            }
             if (state.pointer_focused and button.button == 272) {
                 record(state, if (button.state == .pressed) "button_pressed" else "button_released");
             }
@@ -522,7 +469,7 @@ fn enableInput(state: *State, conn: *Connection) !void {
 
 fn sendKeyA(state: *State, conn: *Connection) !void {
     const keyboard = state.virtual_keyboard orelse return error.PrivateInputUnavailable;
-    const when: u32 = @truncate(monotonicNs() / 1_000_000);
+    const when: u32 = @truncate(actor_fixture.monotonicNs() / 1_000_000);
     try keyboard.key(conn.requests(), when, 30, 1);
     try keyboard.key(conn.requests(), when, 30, 0);
     try conn.roundtrip();
@@ -707,7 +654,7 @@ fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter
     // They start only after the previous frame barrier.
     if (content != .normal and !presenter.ready()) return;
     const buffer = (try pool.acquire(width, height, if (content == .transparent) .argb8888 else .xrgb8888)) orelse return;
-    fill_fixture_buffer(buffer, state.rgb, content == .transparent);
+    actor_fixture.fillBuffer(buffer, state.rgb, content == .transparent);
     if (state.decoration != null and state.decoration_ack_mode != 1) return error.DecorationNotAcknowledged;
     const new_layer_frame = state.layer_surface != null and presenter.ready();
     try presenter.present(buffer, .{});
@@ -723,21 +670,6 @@ fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter
             .buffer_height = height,
             .commits = state.configures,
         };
-    }
-}
-
-fn fill_fixture_buffer(buffer: *present.BufferPool.Buffer, rgb: u32, transparent: bool) void {
-    const width = buffer.width;
-    const height = buffer.height;
-    const memory = buffer.pixels();
-    for (0..height) |y| {
-        // zig-audit: acknowledge ptr_cast
-        // reason: The SHM buffer contains packed 32-bit XRGB or ARGB pixels; alignment 1 is explicit.
-        const row: []align(1) u32 = @ptrCast(memory[y * buffer.stride ..][0 .. width * 4]);
-        if (transparent) {
-            @memset(row[0 .. width / 2], 0);
-            @memset(row[width / 2 ..], rgb | 0xff000000);
-        } else @memset(row, rgb);
     }
 }
 
@@ -777,15 +709,7 @@ fn parseButton(bytes: []const u8) !Button {
 }
 
 fn recordReceipt(state: *const State, event: []const u8, serial: u32, a: i64, b: i64, d: i64, e: i64) void {
-    var buf: [512]u8 = undefined;
-    const line = std.fmt.bufPrint(
-        &buf,
-        "{{\"t_ns\":{d},\"actor\":\"{s}\",\"event\":\"{s}\",\"xdg_version\":{d},\"advertised_xdg_version\":{d},\"text_serial\":{d},\"a\":{d},\"b\":{d},\"d\":{d},\"e\":{d}}}\n",
-        .{ monotonicNs(), state.actor, event, state.xdg_version, state.advertised_xdg_version, serial, a, b, d, e },
-        // zig-audit: acknowledge catch_unreachable
-        // reason: Fixed numeric fields, bounded actor/event names and fixed payload tags fit this buffer.
-    ) catch unreachable;
-    writeLine(line);
+    actor_fixture.recordReceipt(state.receipt, event, serial, a, b, d, e);
 }
 
 // The fixture records only known synthetic metadata tags and the
@@ -949,7 +873,7 @@ fn related_base_create(state: *State, conn: *Connection, slot: usize, epoch: boo
     const pool = try present.BufferPool.create(
         state.gpa,
         conn,
-        state.popup_shm orelse return error.NoShm,
+        state.present_shm orelse return error.NoShm,
         .{},
     );
     errdefer pool.destroy();
@@ -959,13 +883,11 @@ fn related_base_create(state: *State, conn: *Connection, slot: usize, epoch: boo
         .state = .{
             .gpa = state.gpa,
             .io = state.io,
-            .actor = state.actor,
+            .receipt = state.receipt,
             .rgb = if (slot == 0) 0x00ff00 else 0x0000ff,
             .surface = surface,
             .epoch_slot = if (epoch) @intCast(slot + 1) else null,
             .hold_configure = epoch,
-            .xdg_version = state.xdg_version,
-            .advertised_xdg_version = state.advertised_xdg_version,
         },
         .surface = surface,
         .role = role,
@@ -1190,13 +1112,13 @@ fn on_timing_feedback(state: *State, _: *Connection, _: wp.PresentationFeedback,
                 return error.InvalidPresentationTime;
             const time = sec * std.time.ns_per_s + receipt.tv_nsec;
             if (probe.feedback_only_start != 0) {
-                if (probe.feedback_only_presented or time < probe.feedback_only_start or time > monotonicNs())
+                if (probe.feedback_only_presented or time < probe.feedback_only_start or time > actor_fixture.monotonicNs())
                     return error.FeedbackOnlyPresentationOutsideConstraint;
                 probe.feedback_only_presented = true;
                 recordReceipt(state, "feedback_only_presented", 0, @intCast(probe.feedback_only_start), @intCast(time), receipt.refresh, 0);
                 return;
             }
-            if (probe.presented or probe.target == 0 or time < probe.target or time > monotonicNs())
+            if (probe.presented or probe.target == 0 or time < probe.target or time > actor_fixture.monotonicNs())
                 return error.TimedPresentationOutsideConstraint;
             probe.presented = true;
             recordReceipt(state, "timing_presented", 0, @intCast(probe.target), @intCast(time), receipt.refresh, 0);
@@ -1213,7 +1135,7 @@ fn timing_command(state: *State, conn: *Connection, presenter: *present.Presente
         const presentation = probe.presentation orelse return error.NoPresentation;
         const surface = state.surface orelse return error.NoSurface;
         const session = conn.requests();
-        probe.feedback_only_start = monotonicNs();
+        probe.feedback_only_start = actor_fixture.monotonicNs();
         if (probe.feedback_only_start == 0) return error.Clock;
         const feedback = try presentation.feedback(session, surface);
         try conn.setListener(feedback, state, on_timing_feedback);
@@ -1232,7 +1154,7 @@ fn timing_command(state: *State, conn: *Connection, presenter: *present.Presente
     const timer = try manager.getTimer(session, surface);
     try manager.destroy(session);
     probe.manager = null;
-    const start = monotonicNs();
+    const start = actor_fixture.monotonicNs();
     if (start == 0) return error.Clock;
     probe.target = start + 1500 * std.time.ns_per_ms;
     const sec = probe.target / std.time.ns_per_s;
@@ -1245,7 +1167,7 @@ fn timing_command(state: *State, conn: *Connection, presenter: *present.Presente
     try paint(state, state.main_pool orelse return error.NoPool, presenter);
     if (state.configures != previous + 1) return error.TimedPaintNotSubmitted;
     try conn.roundtrip();
-    if (probe.presented or monotonicNs() >= probe.target) return error.TimedFixtureTooLate;
+    if (probe.presented or actor_fixture.monotonicNs() >= probe.target) return error.TimedFixtureTooLate;
     recordReceipt(state, "timing_submitted", 0, @intCast(probe.target), 0, 0, 0);
     return true;
 }
@@ -1264,7 +1186,7 @@ fn on_fifo_feedback(state: *State, _: *Connection, object: wp.PresentationFeedba
             if (sec > std.math.maxInt(i64) / std.time.ns_per_s or receipt.tv_nsec >= std.time.ns_per_s)
                 return error.InvalidPresentationTime;
             const time = sec * std.time.ns_per_s + receipt.tv_nsec;
-            if (time <= probe.fifo_last_time or time > monotonicNs())
+            if (time <= probe.fifo_last_time or time > actor_fixture.monotonicNs())
                 return error.FifoPresentationOrder;
             probe.fifo_feedbacks[probe.fifo_receipts] = null;
             probe.fifo_receipts += 1;
@@ -1286,8 +1208,8 @@ fn fifo_command(state: *State, conn: *Connection, bytes: []const u8) !bool {
     const pool = state.main_pool orelse return error.NoPool;
     const first = (try pool.acquire(state.width, state.height, .xrgb8888)) orelse return error.NoFixtureBuffer;
     const second = (try pool.acquire(state.width, state.height, .xrgb8888)) orelse return error.NoFixtureBuffer;
-    fill_fixture_buffer(first, 0x00ff00, false);
-    fill_fixture_buffer(second, 0x0000ff, false);
+    actor_fixture.fillBuffer(first, 0x00ff00, false);
+    actor_fixture.fillBuffer(second, 0x0000ff, false);
     const s = conn.requests();
     const fifo = try manager.getFifo(s, surface);
     try manager.destroy(s);
@@ -1619,7 +1541,7 @@ fn geometry_command(
     const pool = state.main_pool orelse return error.NoBufferPool;
     const buffer = (try pool.acquire(buffer_width, buffer_height, .xrgb8888)) orelse
         return error.NoFixtureBuffer;
-    fill_fixture_buffer(buffer, state.rgb, false);
+    actor_fixture.fillBuffer(buffer, state.rgb, false);
     try surface.setBufferScale(session, @intCast(scale));
     try role.setWindowGeometry(session, inset, inset, geometry_width, geometry_height);
     recordReceipt(state, "geometry_layout", selected.serial, inset, inset, scale, @backingInt((state.shell orelse return error.NoXdgWmBase).id));
@@ -1644,7 +1566,7 @@ fn lifecycle_buffer(state: *State, conn: *Connection, surface: wl.Surface) !void
     const pool = state.main_pool orelse return error.NoBufferPool;
     const buffer = (try pool.acquire(64, 64, .xrgb8888)) orelse
         return error.NoFixtureBuffer;
-    fill_fixture_buffer(buffer, state.rgb, false);
+    actor_fixture.fillBuffer(buffer, state.rgb, false);
     try surface.attach(conn.requests(), buffer.wl_buffer, 0, 0);
 }
 
@@ -1669,7 +1591,7 @@ fn lifecycle_valid(state: *State, conn: *Connection) !void {
     const primary = state.shell orelse return error.NoXdgWmBase;
     const registry = state.shell_registry orelse return error.NoShellRegistry;
     const global = state.shell_global orelse return error.NoShellGlobal;
-    const second = try registry.bind(session, global, xdg.WmBase, state.xdg_version);
+    const second = try registry.bind(session, global, xdg.WmBase, state.receipt.xdg_version);
     const surface = try (state.compositor orelse return error.NoCompositor).createSurface(session);
     // A null pending attachment is not a non-null attached buffer.
     try surface.attach(session, null, 0, 0);
@@ -1785,7 +1707,7 @@ fn lifecycle_roleless_request(state: *State, conn: *Connection, kind: LifecycleC
     const session = conn.requests();
     const registry = state.shell_registry orelse return error.NoShellRegistry;
     const global = state.shell_global orelse return error.NoShellGlobal;
-    const second = try registry.bind(session, global, xdg.WmBase, state.xdg_version);
+    const second = try registry.bind(session, global, xdg.WmBase, state.receipt.xdg_version);
     const surface = try (state.compositor orelse return error.NoCompositor).createSurface(session);
     const role = try second.getXdgSurface(session, surface);
     try conn.roundtrip();
@@ -1875,162 +1797,14 @@ fn lifecycle_latch_commit(state: *State, conn: *Connection, kind: LifecycleCase)
     recordReceipt(state, "latch_commit", selected.serial, @backingInt(role.id), @backingInt(root.id), 64, 64);
 }
 
-const IncompleteRules = struct {
-    size: bool = true,
-    anchor: bool = true,
-    width: i32 = 40,
-    height: i32 = 20,
-};
-
-fn incomplete_rules(kind: LifecycleCase) !IncompleteRules {
-    return switch (kind) {
-        .positioner_missing_size, .reposition_missing_size => .{ .size = false },
-        .positioner_missing_anchor, .reposition_missing_anchor => .{ .anchor = false },
-        .positioner_zero_anchor_width => .{ .width = 0 },
-        .positioner_zero_anchor_height, .reposition_zero_anchor_height => .{ .height = 0 },
-        .positioner_zero_anchor_both => .{ .width = 0, .height = 0 },
-        else => error.UnknownLifecycleCase,
-    };
-}
-
-fn incomplete_positioner(state: *State, conn: *Connection, kind: LifecycleCase) !xdg.Positioner {
-    const session = conn.requests();
-    const rules = try incomplete_rules(kind);
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    const positioner = try shell.createPositioner(session);
-    if (rules.size) try positioner.setSize(session, 160, 96);
-    if (rules.anchor) try positioner.setAnchorRect(session, 200, 120, rules.width, rules.height);
-    // The zero anchor dimensions are legal setter values. A roundtrip
-    // before get_popup/reposition isolates validation at consumption.
-    try conn.roundtrip();
-    recordReceipt(state, "xdg_positioner_size", 0, @backingInt(positioner.id), if (rules.size) 160 else 0, if (rules.size) 96 else 0, @intFromBool(rules.size));
-    recordReceipt(state, "xdg_positioner_anchor_rect", 0, if (rules.anchor) 200 else 0, if (rules.anchor) 120 else 0, if (rules.anchor) rules.width else 0, if (rules.anchor) rules.height else 0);
-    recordReceipt(state, "xdg_positioner_ready", 0, @backingInt(positioner.id), @backingInt(shell.id), @intFromBool(rules.anchor), 0);
-    return positioner;
-}
-
-fn lifecycle_incomplete_positioner(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const session = conn.requests();
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    const parent = state.xdg_surface orelse return error.NoXdgSurface;
-    const positioner = try incomplete_positioner(state, conn, kind);
-    const surface = try (state.compositor orelse return error.NoCompositor).createSurface(session);
-    const base = try shell.getXdgSurface(session, surface);
-    try conn.roundtrip();
-    recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(shell.id), @backingInt(base.id), @backingInt(positioner.id));
-    recordReceipt(state, "xdg_popup_parent", 0, @backingInt(base.id), @backingInt(surface.id), @backingInt(parent.id), @backingInt(positioner.id));
-    // zig-audit: acknowledge discard
-    // reason: Deliberately incomplete positioner; no use of returned role.
-    _ = try base.getPopup(session, parent, positioner);
-}
-
-fn lifecycle_positioner_setter(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const session = conn.requests();
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    const positioner = try shell.createPositioner(session);
-    try conn.roundtrip();
-    recordReceipt(state, "xdg_positioner_ready", 0, @backingInt(positioner.id), @backingInt(shell.id), 0, 0);
-    const args: [4]i64 = switch (kind) {
-        .size_zero_width => .{ 1, 0, 96, 0 },
-        .size_zero_height => .{ 1, 160, 0, 0 },
-        .size_negative_width => .{ 1, -1, 96, 0 },
-        .size_negative_height => .{ 1, 160, -1, 0 },
-        .anchor_negative_width => .{ 2, -1, 20, 0 },
-        .anchor_negative_height => .{ 2, 40, -1, 0 },
-        .anchor_unknown => .{ 3, 9, 0, 0 },
-        .gravity_unknown => .{ 4, 9, 0, 0 },
-        .gravity_max => .{ 4, 0xffffffff, 0, 0 },
-        .constraint_unknown => .{ 5, 64, 0, 0 },
-        else => return error.UnknownLifecycleCase,
-    };
-    recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(positioner.id), @backingInt(shell.id), args[0]);
-    recordReceipt(state, "xdg_positioner_setter", 0, args[0], args[1], args[2], args[3]);
-    switch (args[0]) {
-        1 => try positioner.setSize(session, @intCast(args[1]), @intCast(args[2])),
-        2 => try positioner.setAnchorRect(session, 200, 120, @intCast(args[1]), @intCast(args[2])),
-        3 => try positioner.setAnchor(session, @fromBackingInt(@intCast(@as(u32, @intCast(args[1]))))),
-        4 => try positioner.setGravity(session, @fromBackingInt(@intCast(@as(u32, @intCast(args[1]))))),
-        5 => try positioner.setConstraintAdjustment(session, @bitCast(@as(u32, @intCast(args[1])))),
-        else => return error.UnknownLifecycleCase,
-    }
-}
-
-fn lifecycle_reposition_incomplete(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const popup = try xdg_popup_at(state, 0);
-    const role = popup.role orelse return error.NoXdgPopup;
-    if (!popup.acknowledged or !popup.presenter.ready()) return error.InvalidPopupEpoch;
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    const positioner = try incomplete_positioner(state, conn, kind);
-    recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(shell.id), @backingInt(role.id), @backingInt(positioner.id));
-    recordReceipt(state, "xdg_popup_reposition_request", 0, @backingInt(role.id), @backingInt(positioner.id), 0x12345678, @backingInt(popup.base.id));
-    popup.observe_invalid_reposition = true;
-    try role.reposition(conn.requests(), positioner, 0x12345678);
-}
-
-fn lifecycle_popup_parent(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const session = conn.requests();
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    const root = state.xdg_surface orelse return error.NoXdgSurface;
-    const compositor = state.compositor orelse return error.NoCompositor;
-    try xdg_positioner_set(state, conn, false);
-    const positioner = state.xdg_positioner orelse return error.NoPositioner;
-    const surface = try compositor.createSurface(session);
-    const base = try shell.getXdgSurface(session, surface);
-    if (kind == .popup_roleless_parent) {
-        const parent_surface = try compositor.createSurface(session);
-        const parent = try shell.getXdgSurface(session, parent_surface);
-        try conn.roundtrip();
-        recordReceipt(state, "popup_invalid_parent", 0, @backingInt(base.id), @backingInt(parent.id), @backingInt(parent_surface.id), @backingInt(positioner.id));
-        recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(shell.id), @backingInt(base.id), @backingInt(parent.id));
-        // zig-audit: acknowledge discard
-        // reason: Deliberately roleless parent; no use of returned role.
-        _ = try base.getPopup(session, parent, positioner);
-    } else {
-        const popup = try base.getPopup(session, null, positioner);
-        try conn.roundtrip();
-        recordReceipt(state, "popup_invalid_parent", 0, @backingInt(base.id), 0, @backingInt(surface.id), @backingInt(positioner.id));
-        recordReceipt(state, "popup_orphan_created", 0, @backingInt(popup.id), @backingInt(base.id), @backingInt(surface.id), @backingInt(root.id));
-        recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(base.id), @backingInt(popup.id), @backingInt(surface.id));
-        try surface.commit(session);
-    }
-}
-
-fn lifecycle_popup_destroy(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const older = try xdg_popup_at(state, 0);
-    const newer = try xdg_popup_at(state, 1);
-    const role = older.role orelse return error.NoXdgPopup;
-    const newer_role = newer.role orelse return error.NoXdgPopup;
-    const shell = state.shell orelse return error.NoXdgWmBase;
-    if (!older.acknowledged or !newer.acknowledged or
-        !older.presenter.ready() or !newer.presenter.ready()) return error.InvalidPopupEpoch;
-    recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(shell.id), @backingInt(role.id), @backingInt(newer_role.id));
-    try conn.clearListener(role);
-    try role.destroy(conn.requests());
-    older.role = null;
-}
-
 fn lifecycle_popup_unmapped(state: *State, conn: *Connection, kind: LifecycleCase) !void {
-    const shell = state.shell orelse return error.NoXdgWmBase;
     const parent = if (kind == .popup_unmapped_toplevel) blk: {
         const related = try related_base_create(state, conn, 0, true);
         try related_create_role(related, conn, 0);
         recordReceipt(state, "popup_unmapped_parent", 0, @backingInt(related.role.id), @backingInt(related.surface.id), @backingInt(related.top.?.id), 1);
         break :blk related.role;
-    } else blk: {
-        const popup = try xdg_popup_at(state, 0);
-        if (popup.serial != 0 or popup.acknowledged) return error.InvalidPopupEpoch;
-        recordReceipt(state, "popup_unmapped_parent", 0, @backingInt(popup.base.id), @backingInt(popup.surface.id), @backingInt(popup.role.?.id), 0);
-        break :blk popup.base;
-    };
-    // Parent has a role but has never committed a buffer. Configuration
-    // of the child itself is legal; its first content admission is tested.
-    const slot: usize = if (kind == .popup_unmapped_toplevel) 0 else 1;
-    try xdg_popup_create(state, conn, slot, parent);
-    try xdg_popup_empty(state, conn, slot);
-    try xdg_popup_ack(state, conn, slot);
-    const popup = try xdg_popup_at(state, slot);
-    recordReceipt(state, "lifecycle_requested", popup.serial, @backingInt(kind), @backingInt(shell.id), @backingInt(popup.role.?.id), @backingInt(parent.id));
-    try xdg_popup_submit(popup);
+    } else null;
+    try state.popup.probeUnmapped(conn, kind, parent);
 }
 
 fn lifecycle_request(state: *State, conn: *Connection, kind: LifecycleCase) !void {
@@ -2100,11 +1874,11 @@ fn lifecycle_request(state: *State, conn: *Connection, kind: LifecycleCase) !voi
         .roleless_base_destroy, .roleless_ack => try lifecycle_roleless_request(state, conn, kind),
         .subsurface_to_xdg, .xdg_to_subsurface, .retired_subsurface_to_xdg, .retired_toplevel_to_popup => try lifecycle_role_conflict(state, conn, kind),
         .latch_maximized, .latch_normal => try lifecycle_latch_commit(state, conn, kind),
-        .positioner_missing_size, .positioner_zero_anchor_height, .positioner_missing_anchor, .positioner_zero_anchor_width, .positioner_zero_anchor_both => try lifecycle_incomplete_positioner(state, conn, kind),
-        .size_zero_width, .size_zero_height, .size_negative_width, .size_negative_height, .anchor_negative_width, .anchor_negative_height, .gravity_unknown, .gravity_max, .anchor_unknown, .constraint_unknown => try lifecycle_positioner_setter(state, conn, kind),
-        .reposition_zero_anchor_height, .reposition_missing_size, .reposition_missing_anchor => try lifecycle_reposition_incomplete(state, conn, kind),
-        .popup_roleless_parent, .popup_null_parent => try lifecycle_popup_parent(state, conn, kind),
-        .popup_destroy_nested_parent, .popup_destroy_older_sibling => try lifecycle_popup_destroy(state, conn, kind),
+        .positioner_missing_size, .positioner_zero_anchor_height, .positioner_missing_anchor, .positioner_zero_anchor_width, .positioner_zero_anchor_both => try state.popup.probeIncomplete(conn, kind, role),
+        .size_zero_width, .size_zero_height, .size_negative_width, .size_negative_height, .anchor_negative_width, .anchor_negative_height, .gravity_unknown, .gravity_max, .anchor_unknown, .constraint_unknown => try state.popup.probeSetter(conn, kind),
+        .reposition_zero_anchor_height, .reposition_missing_size, .reposition_missing_anchor => try state.popup.probeReposition(conn, kind),
+        .popup_roleless_parent, .popup_null_parent => try state.popup.probeParent(conn, kind, role),
+        .popup_destroy_nested_parent, .popup_destroy_older_sibling => try state.popup.probeDestroy(conn, kind),
         .popup_unmapped_parent, .popup_unmapped_toplevel => try lifecycle_popup_unmapped(state, conn, kind),
         .duplicate_base => {
             recordReceipt(state, "lifecycle_requested", 0, @backingInt(kind), @backingInt(shell.id), @backingInt(root.id), 0);
@@ -2139,7 +1913,7 @@ fn bounds_child_create(state: *State, conn: *Connection) !void {
         .createSurface(session);
     const role = try (state.subcompositor orelse return error.NoSubcompositor)
         .getSubsurface(session, surface, state.surface orelse return error.NoSurface);
-    const pool = try present.BufferPool.create(state.gpa, conn, state.popup_shm orelse return error.NoShm, .{});
+    const pool = try present.BufferPool.create(state.gpa, conn, state.present_shm orelse return error.NoShm, .{});
     errdefer pool.destroy();
     const presenter = try present.Presenter.create(state.gpa, conn, surface);
     errdefer presenter.destroy();
@@ -2190,7 +1964,7 @@ fn bounds_paint(state: *State, presenter: *present.Presenter, width: u32, height
     const pool = state.main_pool orelse return error.NoBufferPool;
     const buffer = (try pool.acquire(width, height, .xrgb8888)) orelse
         return error.NoFixtureBuffer;
-    fill_fixture_buffer(buffer, state.rgb, false);
+    actor_fixture.fillBuffer(buffer, state.rgb, false);
     try presenter.present(buffer, .{});
     record_buffer_commit(state, width, height, false);
 }
@@ -2205,7 +1979,7 @@ fn bounds_stage(state: *State, conn: *Connection, kind: BoundsCase) !void {
             try child.role.setPosition(session, -80, -40);
             const buffer = (try child.pool.acquire(64, 32, .xrgb8888)) orelse
                 return error.NoFixtureBuffer;
-            fill_fixture_buffer(buffer, 0x0000ff, false);
+            actor_fixture.fillBuffer(buffer, 0x0000ff, false);
             try child.presenter.present(buffer, .{});
         },
         .move, .child_commit => {
@@ -2257,525 +2031,6 @@ fn bounds_command(state: *State, conn: *Connection, presenter: *present.Presente
         .hold => return error.InvalidBoundsStage,
         else => try bounds_stage(state, conn, kind),
     }
-    return true;
-}
-
-fn on_xdg_popup(popup: *XdgPopup, _: *Connection, role: xdg.Popup, event: xdg.Popup.Event) !void {
-    if (popup.role == null or popup.role.?.id != role.id) return error.PopupRoleMismatch;
-    if (popup.observe_invalid_reposition) return;
-    switch (event) {
-        .configure => |rect| {
-            if ((popup.watch_reactive or popup.watch_reposition_batch) and popup.serial != 0) {
-                popup.serial = 0;
-                popup.acknowledged = false;
-            }
-            if (popup.serial != 0 or rect.width <= 0 or rect.height <= 0)
-                return error.UnexpectedPopupConfigure;
-            popup.rect = .{ rect.x, rect.y, rect.width, rect.height };
-            recordReceipt(popup.owner, "xdg_popup_configure", 0, rect.x, rect.y, rect.width, rect.height);
-        },
-        .popup_done => {
-            if (popup.dismissed and !popup.owner.popup_input_watch) return error.DuplicatePopupDone;
-            popup.dismissed = true;
-            recordReceipt(popup.owner, "xdg_popup_done", 0, @backingInt(role.id), @backingInt(popup.base.id), @backingInt(popup.surface.id), 0);
-        },
-        .repositioned => |value| {
-            if (!popup.watch_reposition) return error.UnexpectedPopupReposition;
-            recordReceipt(popup.owner, "xdg_popup_repositioned", 0, @backingInt(role.id), value.token, @backingInt(popup.base.id), 0);
-        },
-    }
-}
-
-fn on_xdg_popup_base(popup: *XdgPopup, _: *Connection, base: xdg.Surface, event: xdg.Surface.Event) !void {
-    if (popup.base.id != base.id) return error.PopupRoleMismatch;
-    if (popup.observe_invalid_reposition) return;
-    if (popup.serial != 0 or popup.rect[2] <= 0 or popup.rect[3] <= 0)
-        return error.UnexpectedPopupConfigure;
-    popup.serial = event.configure.serial;
-    recordReceipt(popup.owner, "xdg_popup_serial", popup.serial, @backingInt(base.id), @backingInt(popup.role.?.id), 0, 0);
-}
-
-// zig-audit: acknowledge anyopaque
-// reason: The presenter hook borrows the stable popup owner.
-fn on_xdg_popup_frame(context: ?*anyopaque, _: u32) void {
-    // zig-audit: acknowledge ptr_cast
-    // reason: The hook was registered with the original *XdgPopup.
-    // zig-audit: acknowledge align_cast
-    // reason: The XdgPopup pointer retains its original alignment.
-    const popup: *XdgPopup = @ptrCast(@alignCast(context.?));
-    recordReceipt(popup.owner, "xdg_popup_frame", popup.serial, @backingInt(popup.base.id), @backingInt(popup.surface.id), popup.rect[2], popup.rect[3]);
-}
-
-const PositionerRules = struct {
-    rect: [4]i32 = .{ 1200, 650, 40, 30 },
-    size: [2]i32 = .{ 160, 96 },
-    offset: [2]i32 = .{ 10, 5 },
-    anchor: xdg.Positioner.Anchor = .bottom_right,
-    gravity: xdg.Positioner.Gravity = .bottom_right,
-    adjustment: ?u32 = null,
-    reactive: bool = false,
-};
-
-const Placement = enum {
-    default_none,
-    explicit_none,
-    flip_x,
-    flip_y,
-    slide_x,
-    slide_y,
-    resize_x,
-    resize_y,
-    all,
-    failed_flip,
-    fallback,
-    edge_center,
-    center,
-    tree_parent,
-    tree_sibling,
-    tree_child,
-    reactive_shift,
-    fixed_shift,
-    parent_none,
-    parent_size,
-    parent_configure,
-    parent_both,
-    detached_right,
-    detached_corner,
-    detached_child,
-    adjacent_right,
-};
-
-fn placement_rules(kind: Placement) PositionerRules {
-    return switch (kind) {
-        .default_none => .{},
-        .explicit_none => .{ .adjustment = 0 },
-        .flip_x => .{ .adjustment = 4 },
-        .flip_y => .{ .adjustment = 8 },
-        .slide_x => .{ .adjustment = 1 },
-        .slide_y => .{ .adjustment = 2 },
-        .resize_x => .{ .adjustment = 16 },
-        .resize_y => .{ .adjustment = 32 },
-        .all => .{ .adjustment = 63 },
-        .failed_flip => .{ .size = .{ 1300, 96 }, .adjustment = 4 },
-        .fallback => .{ .size = .{ 1300, 96 }, .adjustment = 21 },
-        .edge_center => .{ .rect = .{ 400, 260, 60, 30 }, .size = .{ 120, 80 }, .anchor = .right, .gravity = .right, .offset = .{ -8, 10 }, .adjustment = 0 },
-        .center => .{ .rect = .{ 400, 260, 60, 30 }, .size = .{ 120, 80 }, .anchor = .none, .gravity = .none, .offset = .{ -8, 10 }, .adjustment = 0 },
-        .tree_parent => .{ .rect = .{ 200, 120, 40, 20 }, .size = .{ 240, 160 }, .anchor = .top_left, .gravity = .bottom_right, .offset = .{ 0, 0 }, .adjustment = 0 },
-        .tree_sibling => .{ .rect = .{ 300, 180, 40, 20 }, .size = .{ 240, 160 }, .anchor = .top_left, .gravity = .bottom_right, .offset = .{ 0, 0 }, .adjustment = 0 },
-        .tree_child => .{ .rect = .{ 80, 40, 20, 20 }, .size = .{ 120, 80 }, .anchor = .top_left, .gravity = .bottom_right, .offset = .{ 0, 0 }, .adjustment = 0 },
-        .reactive_shift => .{ .rect = .{ 740, 120, 40, 20 }, .size = .{ 400, 80 }, .anchor = .top_left, .gravity = .bottom_right, .offset = .{ 0, 0 }, .adjustment = 1, .reactive = true },
-        .fixed_shift => .{ .rect = .{ 740, 260, 40, 20 }, .size = .{ 400, 80 }, .anchor = .top_left, .gravity = .bottom_right, .offset = .{ 0, 0 }, .adjustment = 1 },
-        .parent_none, .parent_size, .parent_configure, .parent_both => .{
-            .rect = .{ 760, 120, 40, 20 },
-            .size = .{ 400, 80 },
-            .anchor = .top_left,
-            .gravity = .bottom_right,
-            .offset = .{ 0, 0 },
-            .adjustment = 1,
-        },
-        .detached_right, .detached_corner, .detached_child, .adjacent_right => .{
-            .rect = .{ 20, 20, 10, 10 },
-            .size = if (kind == .detached_child) .{ 80, 64 } else .{ 120, 80 },
-            .anchor = .top_left,
-            .gravity = .bottom_right,
-            .offset = switch (kind) {
-                .detached_right => .{ 880, 100 },
-                .detached_corner => .{ 880, 580 },
-                .detached_child => .{ 130, 0 },
-                .adjacent_right => .{ 800, 80 },
-                // zig-audit: acknowledge unreachable
-                // reason: The outer placement case admits only these four rules.
-                else => unreachable,
-            },
-            .adjustment = 0,
-        },
-    };
-}
-
-fn xdg_positioner_queue(positioner: xdg.Positioner, conn: *Connection, rules: PositionerRules) !void {
-    const session = conn.requests();
-    try positioner.setSize(session, rules.size[0], rules.size[1]);
-    try positioner.setAnchorRect(session, rules.rect[0], rules.rect[1], rules.rect[2], rules.rect[3]);
-    try positioner.setAnchor(session, rules.anchor);
-    try positioner.setGravity(session, rules.gravity);
-    try positioner.setOffset(session, rules.offset[0], rules.offset[1]);
-    if (rules.adjustment) |mask| try positioner.setConstraintAdjustment(session, @bitCast(mask));
-    if (rules.reactive) try positioner.setReactive(session);
-}
-
-fn xdg_positioner_record(state: *State, positioner: xdg.Positioner, rules: PositionerRules) void {
-    if (rules.reactive) recordReceipt(state, "xdg_positioner_reactive", 0, @backingInt(positioner.id), 0, 0, 0);
-    recordReceipt(state, "xdg_positioner_size", 0, @backingInt(positioner.id), rules.size[0], rules.size[1], 1);
-    recordReceipt(state, "xdg_positioner_anchor_rect", 0, rules.rect[0], rules.rect[1], rules.rect[2], rules.rect[3]);
-    recordReceipt(state, "xdg_positioner_rules", 0, @backingInt(rules.anchor), @backingInt(rules.gravity), rules.offset[0], rules.offset[1]);
-}
-
-fn xdg_positioner_apply(state: *State, conn: *Connection, rules: PositionerRules) !void {
-    const positioner = state.xdg_positioner orelse return error.NoPositioner;
-    try xdg_positioner_queue(positioner, conn, rules);
-    try conn.roundtrip();
-    xdg_positioner_record(state, positioner, rules);
-}
-
-fn xdg_positioner_create(state: *State, conn: *Connection) !void {
-    if (state.xdg_positioner != null) return error.PositionerAlreadyExists;
-    state.xdg_positioner = try (state.shell orelse return error.NoXdgWmBase).createPositioner(conn.requests());
-}
-
-fn xdg_positioner_set(state: *State, conn: *Connection, second: bool) !void {
-    if (!second) try xdg_positioner_create(state, conn);
-    const rules: PositionerRules = if (second)
-        .{ .rect = .{ 400, 260, 60, 30 }, .size = .{ 120, 80 }, .offset = .{ -8, 10 }, .anchor = .bottom_right, .gravity = .top_left }
-    else
-        .{ .rect = .{ 200, 120, 40, 20 }, .size = .{ 160, 96 }, .offset = .{ 5, 7 }, .anchor = .top_left, .gravity = .bottom_right };
-    try xdg_positioner_apply(state, conn, rules);
-}
-
-fn xdg_positioner_placement(state: *State, conn: *Connection, bytes: []const u8) !void {
-    const kind = std.meta.stringToEnum(Placement, bytes) orelse return error.UnknownPlacement;
-    try xdg_positioner_create(state, conn);
-    const rules = placement_rules(kind);
-    try xdg_positioner_apply(state, conn, rules);
-    recordReceipt(state, "xdg_positioner_adjustment", 0, @backingInt(state.xdg_positioner.?.id), rules.adjustment orelse 0, @intFromBool(rules.adjustment != null), 0);
-    switch (kind) {
-        .parent_none, .parent_size, .parent_configure, .parent_both => {
-            const positioner = state.xdg_positioner.?;
-            const parent = state.xdg_surface orelse return error.NoXdgSurface;
-            const serial = state.ack_serial;
-            // The ordinary parent fixture has no subsurface or viewport.
-            // Use the acknowledged geometry of its actually committed buffer.
-            if (!state.configured or serial == 0 or state.frames == 0 or
-                state.buffer_width != state.width or state.buffer_height != state.height)
-                return error.ParentHintGeometryUnavailable;
-            const pos_id = @backingInt(positioner.id);
-            const parent_id = @backingInt(parent.id);
-            const width: i32 = @intCast(state.buffer_width);
-            const height: i32 = @intCast(state.buffer_height);
-            recordReceipt(
-                state,
-                "xdg_positioner_parent_context",
-                serial,
-                pos_id,
-                parent_id,
-                width,
-                height,
-            );
-            if (kind == .parent_size or kind == .parent_both) {
-                try positioner.setParentSize(conn.requests(), width, height);
-                recordReceipt(
-                    state,
-                    "xdg_positioner_parent_size",
-                    0,
-                    pos_id,
-                    parent_id,
-                    width,
-                    height,
-                );
-            }
-            if (kind == .parent_configure or kind == .parent_both) {
-                try positioner.setParentConfigure(conn.requests(), serial);
-                recordReceipt(
-                    state,
-                    "xdg_positioner_parent_configure",
-                    serial,
-                    pos_id,
-                    parent_id,
-                    0,
-                    0,
-                );
-            }
-            try conn.roundtrip();
-        },
-        else => {},
-    }
-    recordReceipt(state, "xdg_popup_processed", 0, @backingInt(PopupAction.positioner), 0, 0, 0);
-}
-
-fn xdg_popup_at(state: *State, slot: usize) !*XdgPopup {
-    if (slot >= state.xdg_popups.len) return error.InvalidPopupSlot;
-    return if (state.xdg_popups[slot]) |*p| p else error.NoXdgPopup;
-}
-
-fn xdg_popup_queue_create(
-    state: *State,
-    conn: *Connection,
-    slot: usize,
-    parent: xdg.Surface,
-) !void {
-    if (slot >= state.xdg_popups.len or state.xdg_popups[slot] != null) return error.PopupAlreadyExists;
-    const session = conn.requests();
-    const positioner = state.xdg_positioner orelse return error.NoPositioner;
-    const surface = try (state.compositor orelse return error.NoCompositor).createSurface(session);
-    const base = try (state.shell orelse return error.NoXdgWmBase).getXdgSurface(session, surface);
-    const role = try base.getPopup(session, parent, positioner);
-    const pool = try present.BufferPool.create(state.gpa, conn, state.popup_shm orelse return error.NoShm, .{});
-    errdefer pool.destroy();
-    const presenter = try present.Presenter.create(state.gpa, conn, surface);
-    errdefer presenter.destroy();
-    state.xdg_popups[slot] = .{ .owner = state, .rgb = if (slot == 0) 0x0000ff else 0x00ff00, .surface = surface, .base = base, .role = role, .pool = pool, .presenter = presenter };
-    errdefer state.xdg_popups[slot] = null;
-    const popup = try xdg_popup_at(state, slot);
-    presenter.on_frame = .{ .context = popup, .call = on_xdg_popup_frame };
-    try conn.setListener(base, popup, on_xdg_popup_base);
-    try conn.setListener(role, popup, on_xdg_popup);
-    recordReceipt(
-        state,
-        "xdg_popup_parent",
-        0,
-        @backingInt(base.id),
-        @backingInt(surface.id),
-        @backingInt(parent.id),
-        @backingInt(positioner.id),
-    );
-    recordReceipt(state, "xdg_popup_created", 0, @backingInt(role.id), @backingInt(base.id), @backingInt(surface.id), @backingInt(positioner.id));
-}
-
-fn xdg_popup_create(state: *State, conn: *Connection, slot: usize, parent: xdg.Surface) !void {
-    try xdg_popup_queue_create(state, conn, slot, parent);
-    try conn.roundtrip();
-}
-
-fn xdg_popup_empty(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = try xdg_popup_at(state, slot);
-    if (popup.role == null or popup.serial != 0) return error.InvalidPopupEpoch;
-    recordReceipt(state, "xdg_popup_empty", 0, @backingInt(popup.base.id), @backingInt(popup.surface.id), 0, 0);
-    try popup.surface.commit(conn.requests());
-    try conn.flush();
-    for (0..64) |_| {
-        if (popup.serial != 0) break;
-        // zig-audit: acknowledge discard
-        // reason: The registered configure listeners own event effects.
-        _ = try conn.dispatch();
-    }
-    if (popup.serial == 0) return error.NoPopupConfigure;
-}
-
-fn xdg_popup_ack(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = try xdg_popup_at(state, slot);
-    if (popup.serial == 0 or popup.acknowledged or popup.role == null) return error.InvalidPopupEpoch;
-    try popup.base.ackConfigure(conn.requests(), popup.serial);
-    try conn.roundtrip();
-    popup.acknowledged = true;
-    recordReceipt(state, "xdg_popup_ack", popup.serial, @backingInt(popup.base.id), 0, 0, 0);
-}
-
-fn xdg_popup_submit(popup: *XdgPopup) !void {
-    if (!popup.acknowledged or popup.role == null or popup.dismissed or !popup.presenter.ready()) return error.InvalidPopupEpoch;
-    const width: u32 = @intCast(popup.rect[2]);
-    const height: u32 = @intCast(popup.rect[3]);
-    if (width > 2048 or height > 2048) return error.InvalidConfigureSize;
-    const buffer = (try popup.pool.acquire(width, height, .xrgb8888)) orelse return error.NoFixtureBuffer;
-    fill_fixture_buffer(buffer, popup.rgb, false);
-    try popup.presenter.present(buffer, .{});
-    popup.committed_size = .{ @intCast(width), @intCast(height) };
-    recordReceipt(popup.owner, "xdg_popup_buffer", popup.serial, @backingInt(popup.base.id), @backingInt(popup.surface.id), width, height);
-}
-
-fn xdg_popup_paint(state: *State, conn: *Connection, slot: usize) !void {
-    try xdg_popup_submit(try xdg_popup_at(state, slot));
-    try conn.roundtrip();
-}
-
-fn xdg_popup_retire(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = try xdg_popup_at(state, slot);
-    const role = popup.role orelse return error.NoXdgPopup;
-    if (!popup.presenter.ready() or popup.geometry_frame_pending) return error.PopupFramePending;
-    try conn.clearListener(role);
-    try role.destroy(conn.requests());
-    popup.role = null;
-    try conn.roundtrip();
-    recordReceipt(state, "xdg_popup_retired", 0, @backingInt(role.id), @backingInt(popup.base.id), @backingInt(popup.surface.id), 0);
-}
-
-fn xdg_popup_drop(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = (try xdg_popup_at(state, slot)).*;
-    if (popup.role != null) return error.PopupRoleStillAlive;
-    try conn.clearListener(popup.base);
-    try popup.base.destroy(conn.requests());
-    try popup.surface.destroy(conn.requests());
-    popup.presenter.destroy();
-    popup.pool.destroy();
-    state.xdg_popups[slot] = null;
-    try conn.roundtrip();
-    recordReceipt(state, "xdg_popup_dropped", 0, @backingInt(popup.base.id), @backingInt(popup.surface.id), 0, 0);
-}
-
-fn xdg_popup_begin_reposition(popup: *XdgPopup) !void {
-    if (!popup.acknowledged or popup.dismissed or !popup.presenter.ready() or
-        popup.geometry_frame_pending or popup.committed_size[0] <= 0) return error.InvalidPopupEpoch;
-    popup.serial = 0;
-    popup.acknowledged = false;
-    popup.watch_reposition = true;
-}
-
-fn xdg_popup_queue_reposition(popup: *XdgPopup, conn: *Connection, positioner: xdg.Positioner, token: u32) !void {
-    const role = popup.role orelse return error.NoXdgPopup;
-    try role.reposition(conn.requests(), positioner, token);
-    recordReceipt(popup.owner, "xdg_popup_reposition_request", 0, @backingInt(role.id), @backingInt(positioner.id), token, @backingInt(popup.base.id));
-}
-
-fn xdg_popup_reposition(state: *State, conn: *Connection, token: u32) !void {
-    const popup = try xdg_popup_at(state, 0);
-    const positioner = state.xdg_positioner orelse return error.NoPositioner;
-    try xdg_popup_begin_reposition(popup);
-    try xdg_popup_queue_reposition(popup, conn, positioner, token);
-    try conn.flush();
-    for (0..64) |_| {
-        if (popup.serial != 0) break;
-        // zig-audit: acknowledge discard
-        // reason: Configure listeners own the event effects.
-        _ = try conn.dispatch();
-    }
-    if (popup.serial == 0) return error.NoPopupConfigure;
-    recordReceipt(state, "xdg_popup_processed", 0, @backingInt(PopupAction.reposition), 0, 0, 0);
-}
-
-// The actual encoder queues messages until Connection.flush.
-// Check the entire batch is still queued before the first dispatch.
-fn xdg_popup_wire_batch(popup: *XdgPopup, conn: *Connection) !void {
-    const pending = conn.pendingCounts();
-    if (pending.bytes == 0 or pending.fds != 0) return error.InvalidPopupBatch;
-    recordReceipt(popup.owner, "xdg_popup_wire_batch", 0, @backingInt((popup.role orelse return error.NoXdgPopup).id), @backingInt(popup.base.id), @intCast(pending.bytes), @intCast(pending.fds));
-}
-
-fn xdg_popup_reposition_batch(state: *State, conn: *Connection) !void {
-    const popup = try xdg_popup_at(state, 0);
-    try conn.roundtrip();
-    if (conn.pendingCounts().bytes != 0) return error.InvalidPopupBatch;
-    try xdg_popup_begin_reposition(popup);
-    popup.watch_reposition_batch = true;
-    try xdg_positioner_create(state, conn);
-    const positioner = state.xdg_positioner orelse return error.NoPositioner;
-    const placements = [_]Placement{ .center, .edge_center, .tree_child };
-    const tokens = [_]u32{ std.math.maxInt(u32), 0, 17 };
-    for (placements, tokens) |placement, token| {
-        const rules = placement_rules(placement);
-        try xdg_positioner_queue(positioner, conn, rules);
-        xdg_positioner_record(state, positioner, rules);
-        recordReceipt(state, "xdg_positioner_adjustment", 0, @backingInt(positioner.id), rules.adjustment orelse 0, @intFromBool(rules.adjustment != null), 0);
-        try xdg_popup_queue_reposition(popup, conn, positioner, token);
-    }
-    try positioner.destroy(conn.requests());
-    state.xdg_positioner = null;
-    recordReceipt(state, "xdg_positioner_dropped", 0, @backingInt(positioner.id), 0, 0, 0);
-    try xdg_popup_wire_batch(popup, conn);
-    try conn.flush();
-    // The first roundtrip drains request processing; the second also
-    // crosses its scheduled configure idle. Do not assume a token.
-    try conn.roundtrip();
-    try conn.roundtrip();
-    if (popup.serial == 0) return error.NoPopupConfigure;
-    popup.watch_reposition_batch = false;
-}
-
-fn on_popup_geometry_frame(popup: *XdgPopup, _: *Connection, _: wl.Callback, _: wl.Callback.Event) void {
-    popup.geometry_frame_pending = false;
-    recordReceipt(popup.owner, "xdg_popup_frame", popup.serial, @backingInt(popup.base.id), @backingInt(popup.surface.id), popup.rect[2], popup.rect[3]);
-}
-
-fn xdg_popup_commit(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = try xdg_popup_at(state, slot);
-    if (!popup.acknowledged or popup.dismissed or popup.role == null or
-        popup.geometry_frame_pending or !popup.presenter.ready() or
-        !std.mem.eql(i32, &popup.committed_size, popup.rect[2..4])) return error.InvalidPopupEpoch;
-    const callback = try popup.surface.frame(conn.requests());
-    try conn.setListener(callback, popup, on_popup_geometry_frame);
-    popup.geometry_frame_pending = true;
-    recordReceipt(state, "xdg_popup_geometry_commit", popup.serial, @backingInt(popup.base.id), @backingInt(popup.surface.id), popup.rect[2], popup.rect[3]);
-    try popup.surface.commit(conn.requests());
-    try conn.roundtrip();
-}
-
-fn xdg_popup_reactive_probe(state: *State, conn: *Connection, slot: usize) !void {
-    const popup = try xdg_popup_at(state, slot);
-    if (!popup.watch_reactive or popup.dismissed or popup.committed_size[0] <= 0) return error.InvalidPopupEpoch;
-    try conn.roundtrip();
-    // A roundtrip after the parent frame witnesses presence or absence
-    // without turning a missing configure into a runner timeout.
-    recordReceipt(state, "xdg_popup_reactive_probe", popup.serial, @backingInt(popup.base.id), @intFromBool(!popup.acknowledged), popup.rect[0], popup.rect[1]);
-    if (!popup.acknowledged) try xdg_popup_ack(state, conn, slot);
-    try xdg_popup_commit(state, conn, slot);
-}
-
-fn xdg_popup_grab_command(state: *State, conn: *Connection, args: []const u8) !void {
-    var fields = std.mem.tokenizeScalar(u8, args, ' ');
-    const slot = try std.fmt.parseInt(usize, fields.next() orelse return error.InvalidPopupSlot, 10);
-    if (!std.mem.eql(u8, fields.next() orelse return error.UnknownPopupAction, "button") or fields.next() != null) return error.UnknownPopupAction;
-    const popup = try xdg_popup_at(state, slot);
-    if (popup.serial != 0 or popup.dismissed) return error.InvalidPopupEpoch;
-    if (state.popup_button_serial == 0) return error.NoFixtureButtonSerial;
-    try (popup.role orelse return error.NoXdgPopup).grab(conn.requests(), state.seat orelse return error.NoSeat, state.popup_button_serial);
-    try conn.roundtrip();
-    if (popup.dismissed) return error.InvalidPopupEpoch;
-    recordReceipt(state, "xdg_popup_processed", 0, @backingInt(PopupAction.grab), @intCast(slot), 0, 0);
-}
-
-const PopupAction = enum(u8) {
-    positioner = 1,
-    create,
-    mutate,
-    empty,
-    ack,
-    paint,
-    retire,
-    drop,
-    positioner_drop,
-    reposition,
-    commit,
-    watch,
-    reactive_probe,
-    grab,
-    grab_watch,
-    reposition_batch = 17,
-};
-
-fn xdg_popup_command(state: *State, conn: *Connection, bytes: []const u8) !bool {
-    if (!std.mem.startsWith(u8, bytes, "xdg-popup-")) return false;
-    if (std.mem.startsWith(u8, bytes[10..], "positioner ")) {
-        try xdg_positioner_placement(state, conn, bytes[21..]);
-        return true;
-    }
-    if (std.mem.startsWith(u8, bytes[10..], "grab ")) {
-        try xdg_popup_grab_command(state, conn, bytes[15..]);
-        return true;
-    }
-    if (std.mem.startsWith(u8, bytes[10..], "reposition ")) {
-        try xdg_popup_reposition(state, conn, try std.fmt.parseInt(u32, bytes[21..], 10));
-        return true;
-    }
-    var fields = std.mem.tokenizeScalar(u8, bytes[10..], ' ');
-    const action = std.meta.stringToEnum(PopupAction, fields.next() orelse return error.UnknownPopupAction) orelse return error.UnknownPopupAction;
-    const slot: usize = if (fields.next()) |value| try std.fmt.parseInt(usize, value, 10) else 0;
-    if (slot >= state.xdg_popups.len) return error.InvalidPopupSlot;
-    const parent_slot = if (fields.next()) |value| try std.fmt.parseInt(usize, value, 10) else null;
-    if (fields.next() != null or (parent_slot != null and action != .create)) return error.UnknownPopupAction;
-    switch (action) {
-        .positioner => try xdg_positioner_set(state, conn, false),
-        .mutate => try xdg_positioner_set(state, conn, true),
-        .create => {
-            const parent = if (parent_slot) |index| (try xdg_popup_at(state, index)).base else state.xdg_surface orelse return error.NoXdgSurface;
-            try xdg_popup_create(state, conn, slot, parent);
-        },
-        .empty => try xdg_popup_empty(state, conn, slot),
-        .ack => try xdg_popup_ack(state, conn, slot),
-        .paint => try xdg_popup_paint(state, conn, slot),
-        .commit => try xdg_popup_commit(state, conn, slot),
-        .watch => (try xdg_popup_at(state, slot)).watch_reactive = true,
-        .reactive_probe => try xdg_popup_reactive_probe(state, conn, slot),
-        .grab_watch => state.popup_input_watch = true,
-        .reposition_batch => try xdg_popup_reposition_batch(state, conn),
-        .grab, .reposition => return error.UnknownPopupAction,
-        .retire => try xdg_popup_retire(state, conn, slot),
-        .drop => try xdg_popup_drop(state, conn, slot),
-        .positioner_drop => {
-            const positioner = state.xdg_positioner orelse return error.NoPositioner;
-            try positioner.destroy(conn.requests());
-            state.xdg_positioner = null;
-            try conn.roundtrip();
-            recordReceipt(state, "xdg_positioner_dropped", 0, @backingInt(positioner.id), 0, 0, 0);
-        },
-    }
-    recordReceipt(state, "xdg_popup_processed", 0, @backingInt(action), @intCast(slot), 0, 0);
     return true;
 }
 
@@ -2957,7 +2212,16 @@ fn command(
     const s = conn.requests();
     if (try surface_frame_command(state, conn, bytes)) return;
     if (try layer_epoch_command(state, conn, bytes)) return;
-    if (try xdg_popup_command(state, conn, bytes)) return;
+    if (try state.popup.command(conn, .{
+        .base = state.xdg_surface,
+        .serial = state.ack_serial,
+        .configured = state.configured,
+        .frames = state.frames,
+        .width = state.width,
+        .height = state.height,
+        .buffer_width = state.buffer_width,
+        .buffer_height = state.buffer_height,
+    }, state.seat, bytes)) return;
     if (try epoch_command(state, conn, bytes)) return;
     if (try bounds_command(state, conn, presenter, bytes)) return;
     if (try lifecycle_command(state, conn, bytes)) return;
@@ -2989,14 +2253,14 @@ fn command(
         // exist only on this disposable actor, not Snowman's product CLI.
         const point = try parsePoint(bytes[6..]);
         const pointer = state.virtual_pointer orelse return error.PrivateInputUnavailable;
-        try pointer.motionAbsolute(s, @truncate(monotonicNs() / 1_000_000), point.x, point.y, point.width, point.height);
+        try pointer.motionAbsolute(s, @truncate(actor_fixture.monotonicNs() / 1_000_000), point.x, point.y, point.width, point.height);
         try pointer.frame(s);
         try conn.roundtrip();
         record(state, "motion_processed");
     } else if (std.mem.startsWith(u8, bytes, "button ")) {
         const button = try parseButton(bytes[7..]);
         const pointer = state.virtual_pointer orelse return error.PrivateInputUnavailable;
-        try pointer.button(s, @truncate(monotonicNs() / 1_000_000), button.code, if (button.pressed) .pressed else .released);
+        try pointer.button(s, @truncate(actor_fixture.monotonicNs() / 1_000_000), button.code, if (button.pressed) .pressed else .released);
         try pointer.frame(s);
         try conn.roundtrip();
         record(state, "button_processed");
@@ -3114,7 +2378,7 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     var state: State = .{
         .gpa = init.gpa,
         .io = init.io,
-        .actor = args[1],
+        .receipt = .{ .actor = args[1] },
         .tag_watch = kind == .tagged,
         .content_hint_watch = kind == .content_hint,
         .timing_probe = if (kind == .commit_timing or kind == .fifo) .{ .fifo_mode = kind == .fifo } else null,
@@ -3150,7 +2414,12 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     try conn.roundtrip();
     const pool: *present.BufferPool = try .create(init.gpa, conn, shm, .{});
     defer pool.destroy();
-    state.popup_shm = shm;
+    state.popup.gpa = state.gpa;
+    state.popup.compositor = compositor;
+    state.popup.shell = shell;
+    state.popup.shm = shm;
+    state.popup.receipt = &state.receipt;
+    state.present_shm = shm;
     state.main_pool = pool;
     const surface = try compositor.createSurface(s);
     state.surface = surface;
@@ -3170,8 +2439,8 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
             try manager.setToplevelTag(s, window, "settings");
             try manager.setToplevelDescription(s, window, "Instellings");
         }
-        try window.setTitle(s, try init.arena.allocator().dupeSentinel(u8, state.actor, 0));
-        try window.setAppId(s, if (std.mem.eql(u8, state.actor, "blue")) "snowman.probe.blue" else "snowman.probe");
+        try window.setTitle(s, try init.arena.allocator().dupeSentinel(u8, state.receipt.actor, 0));
+        try window.setAppId(s, if (std.mem.eql(u8, state.receipt.actor, "blue")) "snowman.probe.blue" else "snowman.probe");
     } else {
         const manager = state.layer_shell orelse return error.NoLayerShell;
         const level: zwlr.LayerShellV1.Layer = switch (kind) {
@@ -3224,10 +2493,7 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     };
     const exit_code = try ioLoop(&state, conn, top, pool, presenter);
     if (exit_code == 0) {
-        if (state.xdg_positioner != null) return error.PopupFixtureNotRetired;
-        for (state.xdg_popups) |popup| {
-            if (popup != null) return error.PopupFixtureNotRetired;
-        }
+        try state.popup.requireRetired();
         try bounds_child_release(&state, conn);
         for (0..state.related.len) |slot| {
             if (state.related[slot] != null) try related_drop(&state, conn, slot);
