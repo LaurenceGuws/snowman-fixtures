@@ -2414,6 +2414,7 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     try conn.roundtrip();
     const pool: *present.BufferPool = try .create(init.gpa, conn, shm, .{});
     defer pool.destroy();
+    defer state.popup.deinit();
     state.popup.gpa = state.gpa;
     state.popup.compositor = compositor;
     state.popup.shell = shell;

@@ -228,7 +228,22 @@ fn submit(popup: *Popup) !void {
     const width: u32 = @intCast(popup.rect[2]);
     const height: u32 = @intCast(popup.rect[3]);
     if (width > 2048 or height > 2048) return error.InvalidConfigureSize;
-    const buffer = (try popup.pool.acquire(width, height, .xrgb8888)) orelse return error.NoFixtureBuffer;
+    const buffer = (try popup.pool.acquire(width, height, .xrgb8888)) orelse wait: {
+        // A frame callback permits another draw, but only a release returns
+        // a pool slot. Unrelated events must not extend this paint's budget.
+        const deadline = try @import("debug").clock.now(.MONOTONIC) + 2 * std.time.ns_per_s;
+        const serial = popup.serial;
+        while (true) {
+            // zig-audit: acknowledge discard
+            // reason: Recheck the popup epoch and pool after every dispatch, regardless of event count.
+            _ = popup.presenter.conn.dispatchUntil(deadline) catch |err| switch (err) {
+                error.Timeout => return error.PopupBufferTimeout,
+                else => return err,
+            };
+            if (popup.dismissed or !popup.acknowledged or popup.serial != serial) return error.InvalidPopupEpoch;
+            if (try popup.pool.acquire(width, height, .xrgb8888)) |available| break :wait available;
+        }
+    };
     fixture.fillBuffer(buffer, popup.rgb, false);
     try popup.presenter.present(buffer, .{});
     popup.committed_size = .{ @intCast(width), @intCast(height) };
@@ -298,6 +313,18 @@ pub const Owner = struct {
             },
             else => {},
         }
+    }
+
+    fn releaseSlot(state: *Owner, slot: usize) void {
+        const popup = state.slots[slot] orelse return;
+        popup.presenter.destroy();
+        popup.pool.destroy();
+        state.slots[slot] = null;
+    }
+
+    /// Release remaining local buffers on actor exit, including protocol failures.
+    pub fn deinit(state: *Owner) void {
+        for (0..state.slots.len) |slot| state.releaseSlot(slot);
     }
 
     /// Successful actor exit requires explicit retirement of every popup role.
@@ -480,9 +507,7 @@ pub const Owner = struct {
         try conn.clearListener(popup.base);
         try popup.base.destroy(conn.requests());
         try popup.surface.destroy(conn.requests());
-        popup.presenter.destroy();
-        popup.pool.destroy();
-        state.slots[slot] = null;
+        state.releaseSlot(slot);
         try conn.roundtrip();
         state.record("xdg_popup_dropped", 0, @backingInt(popup.base.id), @backingInt(popup.surface.id), 0, 0);
     }

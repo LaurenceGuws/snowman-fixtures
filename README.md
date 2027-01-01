@@ -109,8 +109,13 @@ zig build -Doptimize=safe -Dtest-llvm=false wayland test:wayland
 The optional `wayland` build produces `zig-out/bin/snowman-fixture-wayland`.
 Use `desktop <actor> <hex-rgb> [role]` for the disposable synthetic desktop
 protocol actor driven by Snowman's private integration runner. Its existing
-stdin commands, event receipts and exit codes are unchanged. Use
-`perf --mode static|small|full --seconds 3 --hz 60 --scale 120` for the
+stdin commands and event receipts are unchanged. A popup frame callback
+does not release a buffer. If all three slots are held across a resize,
+paint waits up to two seconds for a release, rechecking the acknowledged
+configure after dispatch. A superseded or dismissed popup cannot paint;
+a missing release ends the actor with `PopupBufferTimeout`.
+
+Use `perf --mode static|small|full --seconds 3 --hz 60 --scale 120` for the
 bounded rendering measurement workload, retaining its existing cursor and
 arm options and `snowman-perf-canary/v1` JSON schema.
 
