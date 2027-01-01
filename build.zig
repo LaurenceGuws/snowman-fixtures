@@ -197,6 +197,17 @@ pub fn build(b: *std.Build) void {
     wayland_tests.dependOn(&b.addRunArtifact(wayland_actor_tests).step);
     const tests = b.step("test", "Run all offline fixture tests without a display");
     tests.dependOn(wayland_tests);
+    const image_tests = b.addTest(.{
+        .name = "vulkan-image-tests",
+        .use_llvm = llvm,
+        .use_lld = llvm,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/vulkan/image.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    tests.dependOn(&b.addRunArtifact(image_tests).step);
 
     const check = b.step("check", "Compile X11 and Wayland actors, run offline tests, audit and check formatting");
     check.dependOn(&actor.step);

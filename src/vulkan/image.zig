@@ -76,6 +76,13 @@ fn chooseModifier(gpu: c.VkPhysicalDevice, mods: []const u64, linear: bool, pixe
     return error.ExportableModifierUnavailable;
 }
 
+fn close(fd: c_int) void {
+    const result = c.close(fd);
+    std.debug.assert(result == 0);
+}
+
+const Submission = enum { idle, in_flight, abandoned };
+
 const Image = struct {
     instance: c.VkInstance = null,
     device: c.VkDevice = null,
@@ -85,16 +92,20 @@ const Image = struct {
     pool: c.VkCommandPool = null,
     staging: c.VkBuffer = null,
     stage_memory: c.VkDeviceMemory = null,
+    command: c.VkCommandBuffer = null,
+    submitted: c.VkFence = null,
+    state: Submission = .idle,
     gate: c.VkSemaphore = null,
     completion: c.VkSemaphore = null,
     fd: c_int = -1,
     fence: c_int = -1,
     meta: Metadata = .{},
 
-    fn exportImage(image: *Image, render_fd: c_int, request: *const Request, width: u32, height: u32, out: *std.Io.Writer) !void {
+    fn prepare(image: *Image, render_fd: c_int, request: *const Request, width: u32, height: u32, out: *std.Io.Writer) !void {
         const pending = request.pending != 0;
         const app: c.VkApplicationInfo = .{ .sType = c.VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "snowman-image-lab", .apiVersion = c.VK_API_VERSION_1_2 };
         try vk(c.vkCreateInstance(&.{ .sType = c.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app }, null, &image.instance));
+        errdefer c.vkDestroyInstance(image.instance, null);
         const gpu = try chooseGpu(image.instance, render_fd, out);
         const pixel: c.VkFormat = if (request.matrix_format == 0x34324241) c.VK_FORMAT_R8G8B8A8_UNORM else c.VK_FORMAT_B8G8R8A8_UNORM;
         const chosen = try chooseModifier(gpu, request.modifiers[0..request.count], request.linear != 0, pixel, width, height);
@@ -123,21 +134,26 @@ const Image = struct {
         }
         try vk(c.vkCreateDevice(gpu, &.{ .sType = c.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .enabledExtensionCount = if (pending) 5 else 4, .ppEnabledExtensionNames = &extensions }, null, &image.device));
         const device = image.device;
+        errdefer c.vkDestroyDevice(device, null);
         c.vkGetDeviceQueue(device, family, 0, &image.queue);
         const modifier: c.VkImageDrmFormatModifierListCreateInfoEXT = .{ .sType = c.VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT, .drmFormatModifierCount = 1, .pDrmFormatModifiers = &image.meta.modifier };
         const external: c.VkExternalMemoryImageCreateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, .pNext = &modifier, .handleTypes = c.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT };
         try vk(c.vkCreateImage(device, &.{ .sType = c.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &external, .imageType = c.VK_IMAGE_TYPE_2D, .format = pixel, .extent = .{ .width = width, .height = height, .depth = 1 }, .mipLevels = 1, .arrayLayers = 1, .samples = c.VK_SAMPLE_COUNT_1_BIT, .tiling = c.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, .usage = c.VK_IMAGE_USAGE_TRANSFER_DST_BIT, .sharingMode = c.VK_SHARING_MODE_EXCLUSIVE, .initialLayout = c.VK_IMAGE_LAYOUT_UNDEFINED }, null, &image.image));
+        errdefer c.vkDestroyImage(device, image.image, null);
         var requirements: c.VkMemoryRequirements = undefined;
         c.vkGetImageMemoryRequirements(device, image.image, &requirements);
         const dedicated: c.VkMemoryDedicatedAllocateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image.image };
         const exported: c.VkExportMemoryAllocateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &dedicated, .handleTypes = c.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT };
         try vk(c.vkAllocateMemory(device, &.{ .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &exported, .allocationSize = requirements.size, .memoryTypeIndex = try memoryType(gpu, requirements.memoryTypeBits, 0) }, null, &image.memory));
+        errdefer c.vkFreeMemory(device, image.memory, null);
         try vk(c.vkBindImageMemory(device, image.image, image.memory, 0));
         const pixels = @as(usize, width) * height;
         const bytes = pixels * @sizeOf(u32);
         try vk(c.vkCreateBuffer(device, &.{ .sType = c.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes, .usage = c.VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .sharingMode = c.VK_SHARING_MODE_EXCLUSIVE }, null, &image.staging));
+        errdefer c.vkDestroyBuffer(device, image.staging, null);
         c.vkGetBufferMemoryRequirements(device, image.staging, &requirements);
         try vk(c.vkAllocateMemory(device, &.{ .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = requirements.size, .memoryTypeIndex = try memoryType(gpu, requirements.memoryTypeBits, c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) }, null, &image.stage_memory));
+        errdefer c.vkFreeMemory(device, image.stage_memory, null);
         try vk(c.vkBindBufferMemory(device, image.staging, image.stage_memory, 0));
         // zig-audit: acknowledge anyopaque
         // reason: vkMapMemory supplies the actual Vulkan-mapped staging bytes.
@@ -153,8 +169,9 @@ const Image = struct {
         } else @memcpy(words[0..pixels], request.pixels[0..pixels]);
         c.vkUnmapMemory(device, image.stage_memory);
         try vk(c.vkCreateCommandPool(device, &.{ .sType = c.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family }, null, &image.pool));
-        var command: c.VkCommandBuffer = null;
-        try vk(c.vkAllocateCommandBuffers(device, &.{ .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = image.pool, .level = c.VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 }, &command));
+        errdefer c.vkDestroyCommandPool(device, image.pool, null);
+        try vk(c.vkAllocateCommandBuffers(device, &.{ .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = image.pool, .level = c.VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 }, &image.command));
+        const command = image.command;
         try vk(c.vkBeginCommandBuffer(command, &.{ .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = c.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }));
         var barrier: c.VkImageMemoryBarrier = .{ .sType = c.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = c.VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = c.VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = c.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = c.VK_QUEUE_FAMILY_IGNORED, .image = image.image, .subresourceRange = .{ .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = 0, .levelCount = 1, .baseArrayLayer = 0, .layerCount = 1 } };
         c.vkCmdPipelineBarrier(command, c.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, c.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, null, 0, null, 1, &barrier);
@@ -178,6 +195,7 @@ const Image = struct {
         try equal(image.meta.modifier, actual.drmFormatModifier);
         try vk((get_fd orelse return error.MemoryFdDispatch)(device, &.{ .sType = c.VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = image.memory, .handleType = c.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT }, &image.fd));
         try expect(image.fd >= 0);
+        errdefer close(image.fd);
         const extent = c.lseek(image.fd, 0, c.SEEK_END);
         try expect(extent > 0);
         image.meta.extent = @intCast(extent);
@@ -189,11 +207,13 @@ const Image = struct {
             image.meta.strides[i] = @intCast(layout.rowPitch);
             try out.print("vulkan_plane={d} offset={d} stride={d}\n", .{ i, image.meta.offsets[i], image.meta.strides[i] });
         }
-        var submit: c.VkSubmitInfo = .{ .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command };
+        try vk(c.vkCreateFence(device, &.{ .sType = c.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }, null, &image.submitted));
+        errdefer c.vkDestroyFence(device, image.submitted, null);
         if (pending) {
             // The producer consumes the already-submitted dependency on fd 3.
             // The exported semaphore below belongs to the real image write.
             try vk(c.vkCreateSemaphore(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }, null, &image.gate));
+            errdefer c.vkDestroySemaphore(device, image.gate, null);
             // zig-audit: acknowledge ptr_cast
             // reason: Exact device extension entry point for temporary sync-file import.
             const import_fd: c.PFN_vkImportSemaphoreFdKHR = @ptrCast(c.vkGetDeviceProcAddr(device, "vkImportSemaphoreFdKHR"));
@@ -206,38 +226,94 @@ const Image = struct {
             }));
             const ext: c.VkExportSemaphoreCreateInfo = .{ .sType = c.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
             try vk(c.vkCreateSemaphore(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ext }, null, &image.completion));
-            const stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-            submit.waitSemaphoreCount = 1;
-            submit.pWaitSemaphores = &image.gate;
-            submit.pWaitDstStageMask = &stage;
-            submit.signalSemaphoreCount = 1;
-            submit.pSignalSemaphores = &image.completion;
-            try vk(c.vkQueueSubmit(image.queue, 1, &submit, null));
+        }
+    }
+
+    fn submit(image: *Image, pending: bool, out: *std.Io.Writer) !void {
+        const device = image.device;
+        const stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        var info: c.VkSubmitInfo = .{ .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &image.command };
+        if (pending) {
+            info.waitSemaphoreCount = 1;
+            info.pWaitSemaphores = &image.gate;
+            info.pWaitDstStageMask = &stage;
+            info.signalSemaphoreCount = 1;
+            info.pSignalSemaphores = &image.completion;
+        }
+        try vk(c.vkQueueSubmit(image.queue, 1, &info, image.submitted));
+        image.state = .in_flight;
+        if (pending) {
             // zig-audit: acknowledge ptr_cast
             // reason: The device dispatch returns precisely this named extension ABI.
             const export_fd: c.PFN_vkGetSemaphoreFdKHR = @ptrCast(c.vkGetDeviceProcAddr(device, "vkGetSemaphoreFdKHR"));
-            try vk((export_fd orelse return error.SemaphoreFdDispatch)(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = image.completion, .handleType = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT }, &image.fence));
-            try expect(image.fence >= 0);
+            var fd: c_int = -1;
+            try vk((export_fd orelse return error.SemaphoreFdDispatch)(device, &.{ .sType = c.VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = image.completion, .handleType = c.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT }, &fd));
+            try expect(fd >= 0);
+            image.fence = fd;
             var fence: c.struct_pollfd = .{ .fd = image.fence, .events = c.POLLIN };
             try equal(@as(c_int, 0), c.poll(&fence, 1, 0));
         } else {
-            try vk(c.vkQueueSubmit(image.queue, 1, &submit, null));
-            try vk(c.vkQueueWaitIdle(image.queue));
+            try image.wait();
         }
         try out.print("vulkan_modifier={x:0>16} planes={d} extent={d} queue_idle={d} foreign_release_queued=1 pending_image_write={d}\n", .{ image.meta.modifier, image.meta.planes, image.meta.extent, @intFromBool(!pending), @intFromBool(pending) });
     }
 
-    fn awaitWrite(image: *Image, out: *std.Io.Writer) !void {
-        try expect(image.gate != null and image.fence >= 0);
-        try vk(c.vkQueueWaitIdle(image.queue));
+    fn wait(image: *Image) !void {
+        std.debug.assert(image.state == .in_flight);
+        errdefer image.state = .abandoned;
+        // The exported sync file belongs to the peer. This local fence also
+        // covers failures before that file exists or the peer can open the gate.
+        const result = c.vkWaitForFences(image.device, 1, &image.submitted, c.VK_TRUE, 2 * std.time.ns_per_s);
+        if (result == c.VK_TIMEOUT) return error.SubmissionTimeout;
+        try vk(result);
+        image.state = .idle;
+    }
+
+    fn sendMetadata(image: *Image, pending: bool) !void {
+        var iov: c.struct_iovec = .{ .iov_base = &image.meta, .iov_len = @sizeOf(Metadata) };
+        const fd_bytes: usize = if (pending) 2 * @sizeOf(c_int) else @sizeOf(c_int);
+        // Linux SCM_RIGHTS ancillary data is cmsghdr followed by ints, aligned to size_t.
+        const Control = extern struct { header: c.struct_cmsghdr, fds: [2]c_int };
+        var control: Control = .{ .header = .{ .cmsg_len = @sizeOf(c.struct_cmsghdr) + fd_bytes, .cmsg_level = c.SOL_SOCKET, .cmsg_type = c.SCM_RIGHTS }, .fds = .{ image.fd, image.fence } };
+        const message: c.struct_msghdr = .{ .msg_iov = &iov, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = std.mem.alignForward(usize, @sizeOf(c.struct_cmsghdr) + fd_bytes, @alignOf(c.struct_cmsghdr)) };
+        try equal(@as(isize, @sizeOf(Metadata)), c.sendmsg(c.STDIN_FILENO, &message, c.MSG_NOSIGNAL));
+    }
+
+    fn receive(expected: u8, timeout_ms: c_int) bool {
+        var peer: c.struct_pollfd = .{ .fd = c.STDIN_FILENO, .events = c.POLLIN };
+        var command: u8 = 0;
+        return c.poll(&peer, 1, timeout_ms) == 1 and peer.revents & c.POLLIN != 0 and
+            c.recv(c.STDIN_FILENO, &command, 1, c.MSG_TRUNC | c.MSG_DONTWAIT) == 1 and command == expected;
+    }
+
+    fn authorize(_: *Image) !void {
+        if (!receive('G', 5000)) return error.GateNotAuthorized;
+    }
+
+    fn confirm(image: *Image, out: *std.Io.Writer) !void {
+        std.debug.assert(image.state == .idle and image.gate != null and image.fence >= 0);
         var fence: c.struct_pollfd = .{ .fd = image.fence, .events = c.POLLIN };
         try expect(c.poll(&fence, 1, 2000) == 1 and fence.revents & c.POLLIN != 0);
         try out.writeAll("vulkan_image_write_completed=1\n");
+        if (c.send(c.STDIN_FILENO, "D", 1, c.MSG_NOSIGNAL) != 1) return error.CompletionNotDelivered;
     }
 
-    fn finish(image: *Image) void {
-        std.debug.assert(c.close(image.fd) == 0);
-        if (image.fence >= 0) std.debug.assert(c.close(image.fence) == 0);
+    fn awaitRelease(_: *Image) !void {
+        if (!receive('R', 30_000)) return error.ReleaseNotReceived;
+    }
+
+    fn closeDescriptors(image: *Image) void {
+        // The peer may still be waiting for metadata before releasing its gate.
+        // zig-audit: acknowledge discard
+        // reason: A disconnected socket cannot prevent the bounded fence wait.
+        if (image.state != .idle) _ = c.shutdown(c.STDIN_FILENO, c.SHUT_RDWR);
+        close(image.fd);
+        if (image.fence >= 0) close(image.fence);
+    }
+
+    fn destroy(image: *Image) void {
+        std.debug.assert(image.state == .idle);
+        c.vkDestroyFence(image.device, image.submitted, null);
         if (image.gate != null) c.vkDestroySemaphore(image.device, image.gate, null);
         if (image.completion != null) c.vkDestroySemaphore(image.device, image.completion, null);
         c.vkDestroyCommandPool(image.device, image.pool, null);
@@ -251,6 +327,31 @@ const Image = struct {
     }
 };
 
+// zig-audit: acknowledge anytype
+// reason: The offline actor tests exercise this retirement order without a driver.
+fn retire(image: anytype) void {
+    image.closeDescriptors();
+    // One actor per process. If completion cannot be established, leave the
+    // live device to process exit rather than destroying submitted resources.
+    if (image.state == .in_flight) image.wait() catch return;
+    if (image.state == .idle) image.destroy();
+}
+
+// zig-audit: acknowledge anytype
+// reason: The offline actor substitutes failing submission and peer operations.
+fn exchange(image: anytype, pending: bool, out: *std.Io.Writer) !void {
+    defer retire(image);
+    try image.submit(pending, out);
+    try out.flush();
+    try image.sendMetadata(pending);
+    if (pending) {
+        try image.authorize();
+        try image.wait();
+        try image.confirm(out);
+    }
+    try image.awaitRelease();
+}
+
 /// Receive the exact private fixture request, then export real DMA-BUF and optional sync_file.
 pub fn run(init: std.process.Init, node: [:0]const u8, pending: bool) !void {
     if (pending) {
@@ -263,7 +364,7 @@ pub fn run(init: std.process.Init, node: [:0]const u8, pending: bool) !void {
     const fd = c.open(node.ptr, c.O_RDWR | c.O_CLOEXEC);
     try expect(fd >= 0);
     var render_open = true;
-    defer if (render_open) std.debug.assert(c.close(fd) == 0);
+    defer if (render_open) close(fd);
     var request: Request = undefined;
     try equal(@as(isize, @sizeOf(Request)), c.recv(c.STDIN_FILENO, &request, @sizeOf(Request), c.MSG_TRUNC));
     try expect(request.count > 0 and request.count <= modifier_limit and request.linear <= 1 and request.pending == @intFromBool(pending));
@@ -274,39 +375,76 @@ pub fn run(init: std.process.Init, node: [:0]const u8, pending: bool) !void {
     var writer = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &writer.interface;
     var image: Image = .{};
-    try image.exportImage(fd, &request, width, height, out);
-    var image_open = true;
-    defer if (image_open) image.finish();
-    var iov: c.struct_iovec = .{ .iov_base = &image.meta, .iov_len = @sizeOf(Metadata) };
-    const fd_bytes: usize = if (request.pending != 0) 2 * @sizeOf(c_int) else @sizeOf(c_int);
-    // Linux SCM_RIGHTS ancillary data is cmsghdr followed by ints, aligned to size_t.
-    const Control = extern struct { header: c.struct_cmsghdr, fds: [2]c_int };
-    var control: Control = .{ .header = .{ .cmsg_len = @sizeOf(c.struct_cmsghdr) + fd_bytes, .cmsg_level = c.SOL_SOCKET, .cmsg_type = c.SCM_RIGHTS }, .fds = .{ image.fd, image.fence } };
-    const message: c.struct_msghdr = .{ .msg_iov = &iov, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = std.mem.alignForward(usize, @sizeOf(c.struct_cmsghdr) + fd_bytes, @alignOf(c.struct_cmsghdr)) };
-    try out.flush();
-    const sent = c.sendmsg(c.STDIN_FILENO, &message, c.MSG_NOSIGNAL);
-    if (request.pending != 0) {
-        var peer: c.struct_pollfd = .{ .fd = c.STDIN_FILENO, .events = c.POLLIN };
-        var command: u8 = 0;
-        const authorized = sent == @sizeOf(Metadata) and c.poll(&peer, 1, 5000) == 1 and c.recv(c.STDIN_FILENO, &command, 1, c.MSG_TRUNC) == 1 and command == 'G';
-        // Even on peer failure, retire the submitted work before destroying the device.
-        try image.awaitWrite(out);
-        if (!authorized or c.send(c.STDIN_FILENO, "D", 1, c.MSG_NOSIGNAL) != 1) {
-            image.finish();
-            image_open = false;
-            try out.flush();
-            std.debug.print("Vulkan gate drained without authorized progress\n", .{});
-            return error.GateNotAuthorized;
-        }
-    }
-    try equal(@as(isize, @sizeOf(Metadata)), sent);
-    var ack: u8 = 0;
-    const received = c.recv(c.STDIN_FILENO, &ack, 1, c.MSG_TRUNC);
-    image.finish();
-    image_open = false;
-    try equal(@as(c_int, 0), c.close(fd));
+    try image.prepare(fd, &request, width, height, out);
+    try exchange(&image, pending, out);
     render_open = false;
-    try expect(received == 1 and ack == 'R');
+    try equal(@as(c_int, 0), c.close(fd));
     try out.writeAll("independent_vulkan_process_retired=1\n");
     try out.flush();
+}
+
+test "a submitted image retires before destruction even if status or handoff fails" {
+    const Failure = enum { none, submit, flush, export_fd, peer, timeout, peer_timeout };
+    const Probe = struct {
+        failure: Failure,
+        state: Submission = .idle,
+        waits: usize = 0,
+        closes: usize = 0,
+        destroyed: bool = false,
+        early_destroy: bool = false,
+
+        fn submit(self: *@This(), pending: bool, out: *std.Io.Writer) !void {
+            try expect(pending);
+            if (self.failure == .submit) return error.SubmitFailed;
+            self.state = .in_flight;
+            if (self.failure == .export_fd) return error.ExportFailed;
+            try out.writeAll("pending");
+        }
+        fn sendMetadata(self: *@This(), _: bool) !void {
+            if (self.failure == .peer or self.failure == .peer_timeout) return error.PeerGone;
+        }
+        fn authorize(_: *@This()) !void {}
+        fn wait(self: *@This()) !void {
+            self.waits += 1;
+            try expect(self.state == .in_flight);
+            errdefer self.state = .abandoned;
+            if (self.failure == .timeout or self.failure == .peer_timeout) return error.Timeout;
+            self.state = .idle;
+        }
+        fn confirm(self: *@This(), _: *std.Io.Writer) !void {
+            try expect(self.state == .idle);
+        }
+        fn awaitRelease(_: *@This()) !void {}
+        fn closeDescriptors(self: *@This()) void {
+            self.closes += 1;
+        }
+        fn destroy(self: *@This()) void {
+            self.early_destroy = self.state != .idle or self.destroyed;
+            self.destroyed = true;
+        }
+    };
+
+    for (std.enums.values(Failure)) |failure| {
+        var image: Probe = .{ .failure = failure };
+        var buffer: [64]u8 = undefined;
+        // Buffer the report successfully; fail only when the writer flushes.
+        var out: std.Io.Writer = if (failure == .flush) .failing else .fixed(&buffer);
+        out.buffer = &buffer;
+        const result = exchange(&image, true, &out);
+        switch (failure) {
+            .none => try result,
+            .submit => try std.testing.expectError(error.SubmitFailed, result),
+            .flush => {
+                try std.testing.expectError(error.WriteFailed, result);
+                try equal("pending".len, out.end);
+            },
+            .export_fd => try std.testing.expectError(error.ExportFailed, result),
+            .peer, .peer_timeout => try std.testing.expectError(error.PeerGone, result),
+            .timeout => try std.testing.expectError(error.Timeout, result),
+        }
+        try expect(!image.early_destroy);
+        try equal(@as(usize, 1), image.closes);
+        try equal(@as(usize, if (failure == .submit) 0 else 1), image.waits);
+        try equal(failure != .timeout and failure != .peer_timeout, image.destroyed);
+    }
 }

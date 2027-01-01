@@ -8,8 +8,9 @@ does not start a compositor or install system packages.
 ## Offline checks
 
 `zig build test` runs the offline tests without a display or system toolkit.
-The current tests cover Wayland desktop input parsing and performance
-workload limits. `test:wayland` selects that same suite directly.
+The suite covers Wayland desktop input parsing and performance workload
+limits plus Vulkan image retirement using a simulated queue, without GPU
+headers or a device. `test:wayland` selects just the Wayland tests.
 
 `zig build check` also compiles the X11 and native Wayland actors without
 staging or launching them, checks formatting and runs `zig-audit check`.
@@ -74,7 +75,11 @@ For a pending write, the caller passes an unsignaled Linux sync file on
 descriptor 3. Vulkan consumes it as the input to the transfer. The returned
 sync file is the independent completion of that write. The caller releases
 the input before sending G; the producer confirms completion with D.
-Each invocation remains a separate process.
+A local fence covers the submission even before the producer can export
+its sync file. On a failed handoff the producer closes the peer channel
+before waiting, so a caller awaiting metadata can release the gate. If the
+two-second fence wait fails, the actor exits without explicitly destroying
+objects that may still be in use. Each invocation remains a separate process.
 The compositor's scenario assertions remain in Snowman. The private image
 IPC records are reproduced at both endpoint boundaries, with identical fixed
 record sizes and the original synthetic pixel palette; Snowman checks actual
