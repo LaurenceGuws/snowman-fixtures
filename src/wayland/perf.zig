@@ -278,7 +278,7 @@ fn paint(state: *State, pool: *present.BufferPool, presenter: *present.Presenter
         }
         state.counts.initialized_pixels += @as(u64, w) * h;
     }
-    const side = @min(@as(u32, 32), @min(w, h));
+    const side: u32 = @min(32, w, h);
     const x = (w - side) / 2;
     const y = (h - side) / 2;
     const color: u32 = if (!state.armed)
